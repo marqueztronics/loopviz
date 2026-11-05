@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 from loopviz.assumptions import SolverSettings
 from loopviz.io.base import load_board
+from loopviz.loop.analysis import analyze
 from loopviz.model.board import Board
 from loopviz.model.loop import LoopDefinition
 from loopviz.server.results import solution_to_json
@@ -97,14 +98,15 @@ def create_app(initial_boards: list[str | Path] | None = None) -> FastAPI:
 
     @app.post("/api/boards/{bid}/solve")
     def solve(bid: str, req: SolveRequest) -> dict:
-        """DC current-spreading solve of a loop (synchronous; a few seconds on typical boards)."""
+        """DC current-spreading solve of a loop plus its path, area and inductance estimate
+        (synchronous; a few seconds on typical boards)."""
         board = _get(bid)
         try:
             loop = LoopDefinition.from_json({"name": req.name, "pads": req.pads, "components": req.components})
             res = solve_loop(board, loop, SolverSettings.from_json(req.settings))
         except (LoopError, ValueError) as e:
             raise HTTPException(422, str(e)) from e
-        return solution_to_json(res)
+        return solution_to_json(res, analyze(res, board))
 
     if (STATIC_DIR / "index.html").exists():
         app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

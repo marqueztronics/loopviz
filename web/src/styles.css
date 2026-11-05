@@ -296,3 +296,45 @@ details summary {
   display: flex;
   justify-content: space-between;
 }
+.main.with-xsec canvas:first-child {
+  height: calc(100% - 190px);
+}
+.xsec {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 24px;
+  height: 166px;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+}
+.xsec canvas {
+  flex: 1;
+  min-height: 0;
+  cursor: crosshair;
+}
+.xsec-head {
+  padding: 3px 10px 0;
+}
+.xsec-read {
+  float: right;
+  font-family: ui-monospace, Consolas, monospace;
+  color: #ff4fd8;
+}
+.headline {
+  display: flex;
+  gap: 18px;
+}
+.headline .big {
+  font-size: 22px;
+  font-weight: 600;
+  color: var(--accent);
+}
+.xsec canvas {
+  height: auto;
+}
+.main.with-xsec .colorbar {
+  bottom: 200px;
+}

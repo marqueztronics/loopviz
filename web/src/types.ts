@@ -96,9 +96,34 @@ export interface SolveLayerJ {
   arrows: number[] // flat [x, y, ux, uy, |J| A/mm², ...]
 }
 
+export interface PathPointJ {
+  s: number // arc length, mm
+  x: number
+  y: number
+  z: number // height above the board bottom, mm
+  w: number // effective conductor width, mm
+  seg: number
+  shares: number[] // per copper layer (top first): fraction of the current here
+}
+
+export interface GeometryJ {
+  length_mm: number
+  area_top_mm2: number
+  area_vertical_mm2: number
+  area_vector_mm2: number
+  l_geom_nh: number
+  l_pkg_nh: number
+  l_total_nh: number
+  segments: { index: number; length_mm: number; l_nh: number; l_pkg_nh: number }[]
+  layers: { name: string; z_mm: number }[]
+  path: PathPointJ[] // closed
+  warnings: string[]
+}
+
 export interface SolveResult {
   mode: 'dc'
   loop: { name: string; pads: string }
+  geometry: GeometryJ | null
   settings: Record<string, unknown>
   assumptions: { name: string; text: string }[]
   warnings: string[]

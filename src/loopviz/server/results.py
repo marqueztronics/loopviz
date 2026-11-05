@@ -16,6 +16,7 @@ import io
 import numpy as np
 from PIL import Image
 
+from loopviz.loop.analysis import LoopAnalysis
 from loopviz.solver.dc import LoopSolution
 from loopviz.solver.fields import LayerField, layer_fields
 
@@ -58,7 +59,30 @@ def _arrows(f: LayerField, x0: float, y0: float, h: float, block: int) -> list[f
     return out
 
 
-def solution_to_json(res: LoopSolution) -> dict:
+def analysis_to_json(a: LoopAnalysis) -> dict:
+    s = a.path.arc_length()
+    return {
+        "length_mm": a.length_mm,
+        "area_top_mm2": a.area_top_mm2,
+        "area_vertical_mm2": a.area_vertical_mm2,
+        "area_vector_mm2": a.area_vector_mm2,
+        "l_geom_nh": a.l_geom_nh,
+        "l_pkg_nh": a.l_pkg_nh,
+        "l_total_nh": a.l_total_nh,
+        "segments": [{"index": g.index, "length_mm": g.length_mm, "l_nh": g.l_nh, "l_pkg_nh": g.l_pkg_nh}
+                     for g in a.segments],
+        "layers": [{"name": n, "z_mm": z} for n, z in zip(a.path.layer_names, a.path.layer_z, strict=True)],
+        # closed path; per point: arc length, position, effective width, segment, per-layer current share
+        "path": [
+            {"s": round(float(si), 4), "x": round(p.x, 4), "y": round(p.y, 4), "z": round(p.z, 4),
+             "w": round(p.w, 4), "seg": p.seg, "shares": [round(v, 4) for v in p.shares]}
+            for si, p in zip(s, a.path.points, strict=True)
+        ],
+        "warnings": a.path.warnings,
+    }
+
+
+def solution_to_json(res: LoopSolution, analysis: LoopAnalysis | None = None) -> dict:
     net, sol, I = res.network, res.solution, res.settings.current_a
     g = net.grid
     fields = layer_fields(net, sol)
@@ -107,8 +131,9 @@ def solution_to_json(res: LoopSolution) -> dict:
         "mode": "dc",
         "loop": res.loop.to_json(),
         "settings": res.settings.to_json(),
-        "assumptions": res.assumptions,
-        "warnings": res.warnings,
+        "assumptions": res.assumptions + (analysis.assumptions if analysis else []),
+        "warnings": res.warnings + (analysis.path.warnings if analysis else []),
+        "geometry": analysis_to_json(analysis) if analysis else None,
         "stats": {
             "method": st.method,
             "unknowns": st.unknowns,

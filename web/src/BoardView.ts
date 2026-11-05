@@ -74,6 +74,8 @@ export class BoardView {
   heat: { result: SolveResult; layers: Map<string, DecodedLayer> } | null = null
   showHeat = true
   showArrows = true
+  showPath = true
+  pathHover: number | null = null // index into heat.result.geometry.path
 
   onHover: (mm: [number, number], hit: Hit | null) => void = () => {}
   onClick: (mm: [number, number], hit: Hit | null, ev: MouseEvent) => void = () => {}
@@ -246,7 +248,94 @@ export class BoardView {
     ctx.stroke(this.edgePath)
 
     if (this.heatVisible()) this.drawHeat(ctx)
+    if (this.showPath && this.heat?.result.geometry) this.drawPath(ctx)
     this.drawLoop(ctx)
+  }
+
+  /** Current-centroid loop path (top view): shaded enclosed area, line coloured by depth. */
+  private drawPath(ctx: CanvasRenderingContext2D) {
+    const g = this.heat!.result.geometry!
+    const pts = g.path
+    if (pts.length < 2) return
+    const b = this.board!
+    const px = 1 / this.scale
+    const zTop = Math.max(...g.layers.map((l) => l.z_mm))
+    const comp = new Set(this.heat!.result.segments.filter((s) => s.kind === 'component').map((s) => s.index))
+    // enclosed area
+    ctx.globalAlpha = 0.16
+    ctx.fillStyle = '#00ffd0'
+    ctx.beginPath()
+    pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)))
+    ctx.closePath()
+    ctx.fill('nonzero')
+    // path: halo + line; colour = layer nearest to the path's height, dashed through components
+    ctx.globalAlpha = 1
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    const nearest = (z: number) => {
+      let best = 0
+      g.layers.forEach((l, i) => {
+        if (Math.abs(l.z_mm - z) < Math.abs(g.layers[best].z_mm - z)) best = i
+      })
+      return best
+    }
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i]
+      const c = pts[(i + 1) % pts.length]
+      const through = comp.has(a.seg)
+      ctx.setLineDash(through ? [5 * px, 4 * px] : [])
+      ctx.strokeStyle = 'rgba(0,0,0,0.75)'
+      ctx.lineWidth = 5 * px
+      ctx.beginPath()
+      ctx.moveTo(a.x, a.y)
+      ctx.lineTo(c.x, c.y)
+      ctx.stroke()
+      const li = nearest((a.z + c.z) / 2)
+      ctx.strokeStyle = through ? '#ffd27f' : a.z >= zTop - 1e-3 ? '#ffffff' : layerColor(g.layers[li].name, b.layers.indexOf(g.layers[li].name))
+      ctx.lineWidth = 2.5 * px
+      ctx.stroke()
+    }
+    ctx.setLineDash([])
+    // direction chevrons every ~1/12 of the length
+    const total = pts[pts.length - 1].s
+    const step = total / 12
+    ctx.fillStyle = '#00ffd0'
+    for (let i = 1, next = step / 2; i < pts.length; i++) {
+      const a = pts[i - 1]
+      const c = pts[i]
+      while (c.s >= next && c.s > a.s) {
+        const t = (next - a.s) / (c.s - a.s)
+        const x = a.x + t * (c.x - a.x)
+        const y = a.y + t * (c.y - a.y)
+        const ang = Math.atan2(c.y - a.y, c.x - a.x)
+        ctx.save()
+        ctx.translate(x, y)
+        ctx.rotate(ang)
+        ctx.beginPath()
+        ctx.moveTo(5 * px, 0)
+        ctx.lineTo(-4 * px, 4 * px)
+        ctx.lineTo(-4 * px, -4 * px)
+        ctx.closePath()
+        ctx.fill()
+        ctx.restore()
+        next += step
+      }
+    }
+    if (this.pathHover !== null && pts[this.pathHover]) {
+      const p = pts[this.pathHover]
+      ctx.strokeStyle = '#ff4fd8'
+      ctx.lineWidth = 2.5 * px
+      ctx.beginPath()
+      ctx.arc(p.x, p.y, 7 * px, 0, Math.PI * 2)
+      ctx.stroke()
+      if (p.w > 0) {
+        ctx.globalAlpha = 0.5
+        ctx.beginPath()
+        ctx.arc(p.x, p.y, p.w / 2, 0, Math.PI * 2)
+        ctx.stroke()
+        ctx.globalAlpha = 1
+      }
+    }
   }
 
   private drawLoop(ctx: CanvasRenderingContext2D) {
@@ -282,8 +371,11 @@ export class BoardView {
           // all pads sharing this id (e.g. multiple "S" pins)
           for (const [key, p] of this.padPaths) if (key.startsWith(id + '@')) ctx.stroke(p)
         }
-    // pick-order preview (straight lines between picked pads; NOT the current path)
+    // pick-order preview (straight lines between picked pads; NOT the current path) — hidden once
+    // the solved current path is drawn, so the two are not confused
+    const solvedPath = this.showPath && !!this.heat?.result.geometry
     if (this.heatVisible()) ctx.globalAlpha = 0.25
+    if (solvedPath) ctx.globalAlpha = 0
     ctx.setLineDash([6 * px, 4 * px])
     ctx.strokeStyle = 'rgba(0,255,208,0.8)'
     ctx.lineWidth = 1.5 * px

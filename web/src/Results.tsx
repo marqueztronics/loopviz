@@ -9,14 +9,66 @@ interface Props {
   setShowHeat: (b: boolean) => void
   showArrows: boolean
   setShowArrows: (b: boolean) => void
+  showPath: boolean
+  setShowPath: (b: boolean) => void
+  showXsec: boolean
+  setShowXsec: (b: boolean) => void
 }
 
 const pct = (x: number) => `${(x * 100).toFixed(1)} %`
 
 export function Results(p: Props) {
   const r = p.result
+  const g = r.geometry
+  const lSeg = new Map(g?.segments.map((s) => [s.index, s]) ?? [])
   return (
     <section className="results">
+      {g && (
+        <>
+          <h2>
+            Loop <span className="tag">estimate</span>
+          </h2>
+          <div className="headline">
+            <div>
+              <div className="big">{g.l_total_nh.toFixed(1)} nH</div>
+              <div className="muted small">
+                loop inductance{g.l_pkg_nh > 0 ? ` (incl. ${g.l_pkg_nh.toFixed(1)} nH packages)` : ''}
+              </div>
+            </div>
+            <div>
+              <div className="big">{g.area_top_mm2.toFixed(1)} mm²</div>
+              <div className="muted small">area, top view</div>
+            </div>
+          </div>
+          <table className="kv">
+            <tbody>
+              <tr>
+                <td title="in-plane part of the vector area: the loop the current closes through the stackup">
+                  Vertical area (cross-section)
+                </td>
+                <td>{g.area_vertical_mm2.toFixed(2)} mm²</td>
+              </tr>
+              <tr>
+                <td>Path length</td>
+                <td>{g.length_mm.toFixed(1)} mm</td>
+              </tr>
+            </tbody>
+          </table>
+          <div className="row">
+            <label className="small">
+              <input type="checkbox" checked={p.showPath} onChange={(e) => p.setShowPath(e.target.checked)} /> loop path
+            </label>
+            <label className="small">
+              <input type="checkbox" checked={p.showXsec} onChange={(e) => p.setShowXsec(e.target.checked)} />{' '}
+              cross-section
+            </label>
+          </div>
+          <div className="muted small">
+            Path = where the DC current flows on average. DC return current spreads wider than at switching
+            frequencies, so L and area are pessimistic for plane returns — use them to compare layouts.
+          </div>
+        </>
+      )}
       <h2>
         DC result <span className="tag">estimate</span>
       </h2>
@@ -55,6 +107,7 @@ export function Results(p: Props) {
             <th>#</th>
             <th>segment</th>
             <th>DC</th>
+            {g && <th title="partial-inductance share of the loop inductance">L</th>}
           </tr>
         </thead>
         <tbody>
@@ -85,6 +138,14 @@ export function Results(p: Props) {
                   ))}
                 {s.kind === 'component' && s.branches.length === 1 && <span className="muted small">ideal link</span>}
               </td>
+              {g && (
+                <td>
+                  {(lSeg.get(s.index)?.l_nh ?? 0).toFixed(2)} nH
+                  {(lSeg.get(s.index)?.l_pkg_nh ?? 0) > 0 && (
+                    <div className="muted small">+{lSeg.get(s.index)!.l_pkg_nh.toFixed(2)} pkg</div>
+                  )}
+                </td>
+              )}
             </tr>
           ))}
         </tbody>

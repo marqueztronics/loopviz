@@ -41,5 +41,10 @@ def test_solve_endpoint(synth_dir):
     assert any(a["name"] == "Return currents" for a in d["assumptions"])
     caps = next(s for s in d["segments"] if s["refs"] == ["C1", "C2"])
     assert abs(sum(b["share"] for b in caps["branches"]) - 1) < 1e-9
+    g = d["geometry"]
+    assert g["l_geom_nh"] > 0 and g["area_top_mm2"] > 0 and len(g["path"]) > 10
+    assert {"s", "x", "y", "z", "w", "seg", "shares"} <= set(g["path"][0])
+    assert abs(sum(x["l_nh"] for x in g["segments"]) - g["l_geom_nh"]) < 1e-6
+    assert any(a["name"] == "Loop inductance" for a in d["assumptions"])
     bad = client.post("/api/boards/a/solve", json={"pads": "Q1.D Q2.S"})
     assert bad.status_code == 422

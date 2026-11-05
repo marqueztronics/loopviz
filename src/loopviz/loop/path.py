@@ -71,8 +71,8 @@ class _Links:
     x: np.ndarray
     y: np.ndarray
     z: np.ndarray
-    layer: np.ndarray  # copper layer index (barrels: split between their two layers, see l2)
-    l2: np.ndarray  # second layer for barrels, same as ``layer`` for faces
+    layer: np.ndarray  # copper layer index (barrels: one end; see l2)
+    l2: np.ndarray  # other end for barrels; equal to ``layer`` for in-layer faces
     t: np.ndarray  # thickness of the copper carrying the link (barrels: plating)
     net: np.ndarray  # index into network.nets
     v: np.ndarray  # mean potential
@@ -215,7 +215,10 @@ def loop_path(res: LoopSolution, board: Board) -> LoopPath:
             x, y, z = float(w @ lk.x[m]), float(w @ lk.y[m]), float(w @ lk.z[m])
             d = np.c_[lk.x[m] - x, lk.y[m] - y, lk.z[m] - z]
             covs.append((d * w[:, None]).T @ d)
-            shares = np.bincount(lk.layer[m], w / 2, nl) + np.bincount(lk.l2[m], w / 2, nl)
+            # layer shares from in-layer (face) current only: barrels carry current between layers
+            face = lk.layer[m] == lk.l2[m]
+            wf = np.where(face, w, 0.0)
+            shares = np.bincount(lk.layer[m], wf, nl) / wf.sum() if wf.sum() > 0 else np.zeros(nl)
             pts.append(PathPoint(x, y, z, 0.0, float(w @ lk.t[m]), s.index, [float(v) for v in shares]))
         seq = pts[start - 1:] + [nodes[j]]
         _smooth(seq)

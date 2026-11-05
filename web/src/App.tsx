@@ -4,6 +4,7 @@ import { BoardView, layerColor, type Hit } from './BoardView'
 import { colorize, decodeResult, ramp, type DecodedLayer, type ScaleMode } from './heatmap'
 import { fmtJ } from './format'
 import { addPad, loopFromText, loopToText, type LoopNodes } from './loop'
+import { CrossSection } from './CrossSection'
 import { Results } from './Results'
 import type { BoardJ, LoopValidation, SolveResult } from './types'
 
@@ -32,6 +33,9 @@ export default function App() {
   const [scaleMode, setScaleMode] = useState<ScaleMode>('log')
   const [showHeat, setShowHeat] = useState(true)
   const [showArrows, setShowArrows] = useState(true)
+  const [showPath, setShowPath] = useState(true)
+  const [showXsec, setShowXsec] = useState(true)
+  const [pathHover, setPathHover] = useState<number | null>(null)
   const [currentA, setCurrentA] = useState('1')
   const [cellMm, setCellMm] = useState('')
 
@@ -90,8 +94,10 @@ export default function App() {
     v.showHeat = showHeat
     v.showArrows = showArrows
     v.heat = result && decoded ? { result, layers: decoded } : null
+    v.showPath = showPath
+    v.pathHover = pathHover
     v.requestRender()
-  }, [visible, active, net, loop, result, decoded, showHeat, showArrows])
+  }, [visible, active, net, loop, result, decoded, showHeat, showArrows, showPath, pathHover])
 
   useEffect(() => {
     if (result && decoded) {
@@ -349,12 +355,19 @@ export default function App() {
             setShowHeat={setShowHeat}
             showArrows={showArrows}
             setShowArrows={setShowArrows}
+            showPath={showPath}
+            setShowPath={setShowPath}
+            showXsec={showXsec}
+            setShowXsec={setShowXsec}
           />
         )}
       </aside>
 
-      <main className="main">
+      <main className={'main' + (result?.geometry && showXsec ? ' with-xsec' : '')}>
         <canvas ref={canvasRef} className={mode === 'pick' ? 'pick' : ''} />
+        {result?.geometry && showXsec && (
+          <CrossSection result={result} boardLayers={board?.layers ?? []} hover={pathHover} setHover={setPathHover} />
+        )}
         <div className="toolbar">
           <button onClick={() => viewRef.current?.fit()}>Fit</button>
         </div>
