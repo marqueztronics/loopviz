@@ -79,9 +79,31 @@ def loop_inductance(points_mm: np.ndarray, radius_mm: np.ndarray, max_pieces: in
     """External inductance (H) of the closed path, and each polyline edge's share of it
     (partial-inductance attribution: edge k gets Σ over its pieces i and all pieces j of M_ij,
     so the shares add up to the total)."""
-    pts = np.asarray(points_mm, float) * 1e-3
-    rad = np.maximum(np.asarray(radius_mm, float) * 1e-3, 1e-7)
-    s, d, a, owner = _pieces(pts, rad, max_pieces)
+    total, per_edge = current_inductance([(points_mm, radius_mm, 1.0)], max_pieces)
+    return total, per_edge[0]
+
+
+def current_inductance(paths: list[tuple[np.ndarray, np.ndarray, float]], max_pieces: int = 4000):
+    """Inductance (H) of a current distribution made of several closed paths, each carrying
+    ``weight`` × the reference current:  L = Σ_ij w_i w_j M_ij  over all pieces of all paths.
+
+    With paths (on, +1) and (off, −1) this is L_on + L_off − 2·M(on, off): the inductance of the
+    hot loop current I_on − I_off. Pieces where both paths coincide (shared inductor, output
+    capacitor, common return) cancel, because they use the same integration rules.
+    Returns the total and, per path, each edge's attributed share."""
+    budget = max_pieces / max(sum(len(p[0]) > 0 for p in paths), 1)
+    S, D, A, W, own_path, own_edge = [], [], [], [], [], []
+    for k, (pts_mm, rad_mm, weight) in enumerate(paths):
+        pts = np.asarray(pts_mm, float) * 1e-3
+        rad = np.maximum(np.asarray(rad_mm, float) * 1e-3, 1e-7)
+        s_, d_, a_, o_ = _pieces(pts, rad, int(budget))
+        S.append(s_)
+        D.append(d_)
+        A.append(a_)
+        W.append(np.full(len(s_), float(weight)))
+        own_path.append(np.full(len(s_), k))
+        own_edge.append(o_)
+    s, d, a, w = np.concatenate(S), np.concatenate(D), np.concatenate(A), np.concatenate(W)
     n = len(s)
     mid = s + d / 2
     length = np.linalg.norm(d, axis=1)
@@ -109,10 +131,11 @@ def loop_inductance(points_mm: np.ndarray, radius_mm: np.ndarray, max_pieces: in
             k = (_GW[None, :, None] * _GW[None, None, :] / np.sqrt(r2 + aa[ii, jj][:, None, None])).sum((1, 2))
             M[ii, jj] = dot[ii, jj] * k
         M[rows - i0, rows] = _self_piece(length[i0:i1], a[i0:i1])
-        contrib[i0:i1] = M.sum(1)
+        contrib[i0:i1] = w[i0:i1] * (M @ w)
     contrib *= MU0_4PI
-    per_edge = np.bincount(owner, contrib, len(pts))
-    return float(contrib.sum()), per_edge
+    op, oe = np.concatenate(own_path), np.concatenate(own_edge)
+    per_path = [np.bincount(oe[op == k], contrib[op == k], len(paths[k][0])) for k in range(len(paths))]
+    return float(contrib.sum()), per_path
 
 
 def vector_area(points_mm: np.ndarray) -> np.ndarray:

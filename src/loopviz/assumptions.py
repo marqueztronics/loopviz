@@ -22,7 +22,10 @@ class SolverSettings:
     supersample: int = 4  # sub-samples per cell edge used to compute copper fill fractions
     current_a: float = 1.0  # loop current; DC results are linear in it
     source_ref: str | None = None  # component that drives the loop (default: first single-branch component)
-    direct_max_unknowns: int = 250_000  # above this, use AMG-preconditioned CG instead of a direct solve
+    # above this, use AMG-preconditioned CG instead of a direct (SuperLU) solve. Direct is faster up to at least
+    # ~1.6 M unknowns on real boards, and AMG converges poorly when ideal component links merge large pads;
+    # the limit keeps the direct solver's fill-in memory bounded on very fine grids.
+    direct_max_unknowns: int = 1_000_000
     # Copper is clipped to the loop pads' bounding box grown by this margin (0 = whole board).
     # Large planes otherwise force a coarse grid; current far from the loop carries little of it.
     window_margin_mm: float = 10.0

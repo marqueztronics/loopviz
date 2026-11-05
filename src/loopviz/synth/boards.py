@@ -140,6 +140,9 @@ BOARDS = {
 # Syntax: "|" = parallel components, see loopviz.model.loop.
 BUCK_LOOPS = {
     "hot": "C1.1|C2.1 Q1.D Q1.S Q2.D Q2.S C1.2|C2.2",
+    # switching states, written in the direction the current flows (L1.2 = SW side, L1.1 = VOUT)
+    "on": "C1.1|C2.1 Q1.D Q1.S L1.2 L1.1 C3.1 C3.2 C1.2|C2.2",
+    "off": "Q2.S Q2.D L1.2 L1.1 C3.1 C3.2",
 }
 
 

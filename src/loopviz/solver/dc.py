@@ -57,7 +57,7 @@ def solve_network(
     ground: int,
     merges: list[tuple[int, int]] = (),
     extra: list[tuple[int, int, float]] = (),
-    direct_max: int = 250_000,
+    direct_max: int = 1_000_000,
 ) -> tuple[NetworkSolution, np.ndarray]:
     """Solve G·v = i. Returns the solution and the component label per node (for diagnostics)."""
     t0 = time.perf_counter()
@@ -211,24 +211,72 @@ def _pick_source(segs: list[Segment], loop: LoopDefinition, s: SolverSettings) -
     return (single or comps)[0].index
 
 
-def solve_loop(board: Board, loop: LoopDefinition, settings: SolverSettings | None = None) -> LoopSolution:
-    s = settings or SolverSettings()
+def _checked_segments(board: Board, loop: LoopDefinition) -> list[Segment]:
     segs = loop.segments(board)
     bad = [x for x in segs if x.kind == "invalid"]
     if bad:
         raise LoopError("; ".join(x.problem or "invalid segment" for x in bad))
-    nets = {x.net for x in segs if x.kind == "copper" and x.net}
-    terms = []
-    for i, node in enumerate(loop.nodes):
-        for bi, t in enumerate(node.branches):
-            terms.append(TerminalSpec(_term_key(i, bi), loop.resolve_terminal(board, t)))
+    return segs
+
+
+class _OpenCopper(LoopError):
+    """A loop is not closed through the copper of the (possibly windowed) network."""
+
+
+def solve_loop(board: Board, loop: LoopDefinition, settings: SolverSettings | None = None) -> LoopSolution:
+    return solve_loops(board, [loop], settings)[0]
+
+
+def solve_loops(
+    board: Board, loops: list[LoopDefinition], settings: SolverSettings | None = None
+) -> list[LoopSolution]:
+    """Solve several loops on ONE shared network (same grid, same pad/via nodes), so their
+    link currents can be added or subtracted cell by cell — e.g. hot loop = on-state − off-state.
+    Each loop is still solved on its own: components of one loop are not links in another."""
+    s = settings or SolverSettings()
+    segss = [_checked_segments(board, lp) for lp in loops]
+    nets = {x.net for segs in segss for x in segs if x.kind == "copper" and x.net}
+    prefixes = [f"L{k}:" if len(loops) > 1 else "" for k in range(len(loops))]
+    terms_per: list[list[TerminalSpec]] = []
+    for lp, pre in zip(loops, prefixes, strict=True):
+        terms_per.append([
+            TerminalSpec(pre + _term_key(i, bi), lp.resolve_terminal(board, t))
+            for i, node in enumerate(lp.nodes)
+            for bi, t in enumerate(node.branches)
+        ])
+    all_terms = [t for ts in terms_per for t in ts]
     window = None
     if s.window_margin_mm > 0:
-        xs = [p.x for t in terms for p in t.pads]
-        ys = [p.y for t in terms for p in t.pads]
+        xs = [p.x for t in all_terms for p in t.pads]
+        ys = [p.y for t in all_terms for p in t.pads]
         m = s.window_margin_mm
         window = (min(xs) - m, min(ys) - m, max(xs) + m, max(ys) + m)
-    net = build_network(board, nets, terms, s, window)
+    net = build_network(board, nets, all_terms, s, window)
+    try:
+        return [
+            _solve_on_network(board, lp, segs, net, terms, pre, s)
+            for lp, segs, terms, pre in zip(loops, segss, terms_per, prefixes, strict=True)
+        ]
+    except _OpenCopper as e:
+        if window is None:
+            raise LoopError(str(e)) from None
+        # the copper path leaves the window: redo on the whole board
+        s2 = SolverSettings.from_json({**s.to_json(), "window_margin_mm": 0.0})
+        out = solve_loops(board, loops, s2)
+        for r in out:
+            r.warnings.insert(0, f"the loop's copper path leaves the {s.window_margin_mm:g} mm solve window; "
+                                 "solved on the whole board instead (coarser grid)")
+            r.settings = s2
+        return out
+
+
+def _solve_on_network(
+    board: Board, loop: LoopDefinition, segs: list[Segment], net: Network, terms: list[TerminalSpec],
+    prefix: str, s: SolverSettings,
+) -> LoopSolution:
+    def key(i: int, b: int) -> str:
+        return prefix + _term_key(i, b)
+
     T = net.terminals
     n = len(loop.nodes)
     src = _pick_source(segs, loop, s)
@@ -240,7 +288,7 @@ def solve_loop(board: Board, loop: LoopDefinition, settings: SolverSettings | No
             continue
         i, j = x.index, (x.index + 1) % n
         for bi, ref in enumerate(x.refs):
-            ta, tb = T[_term_key(i, bi)], T[_term_key(j, bi)]
+            ta, tb = T[key(i, bi)], T[key(j, bi)]
             esr = loop.components.get(ref)
             if esr and esr.esr_mohm > 0:
                 extra.append((ta, tb, 1.0 / (esr.esr_mohm * 1e-3)))
@@ -248,22 +296,15 @@ def solve_loop(board: Board, loop: LoopDefinition, settings: SolverSettings | No
                 merges.append((ta, tb))
     # the source: with parallel branches, all branch terminals on each side share one ideal bus
     i, j = src, (src + 1) % n
-    from_t = [T[_term_key(i, bi)] for bi in range(len(loop.nodes[i].branches))]
-    to_t = [T[_term_key(j, bi)] for bi in range(len(loop.nodes[j].branches))]
+    from_t = [T[key(i, bi)] for bi in range(len(loop.nodes[i].branches))]
+    to_t = [T[key(j, bi)] for bi in range(len(loop.nodes[j].branches))]
     merges += [(from_t[0], f) for f in from_t[1:]] + [(to_t[0], t) for t in to_t[1:]]
     I = s.current_a
     try:
         sol, comp = solve_network(net, {to_t[0]: I, from_t[0]: -I}, ground=from_t[0], merges=merges,
                                   extra=extra, direct_max=s.direct_max_unknowns)
     except LoopError:
-        if window is None:
-            raise LoopError(_diagnose_open(board, loop, segs, net, merges, extra)) from None
-        # the copper path leaves the window: redo on the whole board
-        s2 = SolverSettings.from_json({**s.to_json(), "window_margin_mm": 0.0})
-        out = solve_loop(board, loop, s2)
-        out.warnings.insert(0, f"the loop's copper path leaves the {s.window_margin_mm:g} mm solve window; "
-                               "solved on the whole board instead (coarser grid)")
-        return out
+        raise _OpenCopper(_diagnose_open(board, loop, segs, net, key)) from None
 
     # current leaving each terminal into the copper (excluding component links)
     out = np.zeros(net.n_nodes)
@@ -272,7 +313,7 @@ def solve_loop(board: Board, loop: LoopDefinition, settings: SolverSettings | No
     np.add.at(out, net.b[cu], -sol.link_current[cu])
 
     def node_potential(i: int) -> float:
-        ids = [T[_term_key(i, bi)] for bi in range(len(loop.nodes[i].branches))]
+        ids = [T[key(i, bi)] for bi in range(len(loop.nodes[i].branches))]
         w = np.array([abs(out[t]) for t in ids])
         vs = np.array([sol.v[t] for t in ids])
         return float((vs * w).sum() / w.sum()) if w.sum() > 0 else float(vs.mean())
@@ -288,7 +329,7 @@ def solve_loop(board: Board, loop: LoopDefinition, settings: SolverSettings | No
             total_r += r.r_mohm
         else:
             for bi, ref in enumerate(x.refs):
-                c = float(out[T[_term_key(j, bi)]])
+                c = float(out[T[key(j, bi)]])
                 r.branches.append(BranchResult(ref, c, c / I))
         results.append(r)
 
@@ -305,14 +346,14 @@ def solve_loop(board: Board, loop: LoopDefinition, settings: SolverSettings | No
         warnings.append(f"solver residual {sol.stats.residual:.1e} of the loop current is high")
     pads_of = {t.key: t.pads for t in terms}
     node_terms = [
-        [(pads_of[_term_key(i, bi)], float(out[T[_term_key(i, bi)]])) for bi in range(len(loop.nodes[i].branches))]
+        [(pads_of[key(i, bi)], float(out[T[key(i, bi)]])) for bi in range(len(loop.nodes[i].branches))]
         for i in range(n)
     ]
     return LoopSolution(loop, s, net, sol, results, vias, total_r, warnings,
                         [node_potential(i) for i in range(n)], node_terms)
 
 
-def _diagnose_open(board, loop, segs, net, merges, extra) -> str:
+def _diagnose_open(board, loop, segs, net, key=_term_key) -> str:
     """Find which copper segment is open, for a helpful error message."""
     T = net.terminals
     n = len(loop.nodes)
@@ -325,8 +366,8 @@ def _diagnose_open(board, loop, segs, net, merges, extra) -> str:
         if x.kind != "copper":
             continue
         i, j = x.index, (x.index + 1) % n
-        ci = {comp[T[_term_key(i, bi)]] for bi in range(len(loop.nodes[i].branches))}
-        cj = {comp[T[_term_key(j, bi)]] for bi in range(len(loop.nodes[j].branches))}
+        ci = {comp[T[key(i, bi)]] for bi in range(len(loop.nodes[i].branches))}
+        cj = {comp[T[key(j, bi)]] for bi in range(len(loop.nodes[j].branches))}
         if not (ci & cj):
             return (f"net {x.net}: no copper path between {loop.nodes[i]} and {loop.nodes[j]} "
                     "(missing track, unfilled zone or via?)")
