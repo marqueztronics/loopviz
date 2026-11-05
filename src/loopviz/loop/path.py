@@ -9,7 +9,8 @@ layer height ``z``) and a dissipated power ``p = I²/g``. The normalised potenti
 
     u = (V_i − v) / (V_i − V_j)        (0 at the entry terminal, 1 at the exit)
 
-is binned into equal levels (lightly smoothed along the segment afterwards). Within a bin the power-weighted centroid is the current-weighted
+is binned into equal levels (lightly smoothed along the segment afterwards). Within a bin the
+power-weighted centroid is the current-weighted
 centroid of the equipotential lines it contains: a strip of width dn along an isoline carries
 current K·dl and dissipates K·dl·Δv, and Δv is the same for every element of the bin. Joining
 the bin centroids (x, y, z) from entry to exit gives the path the current takes on average —
@@ -32,7 +33,6 @@ import numpy as np
 
 from loopviz.model.board import Board, Pad
 from loopviz.solver.dc import LoopSolution
-from loopviz.solver.network import BARREL
 
 LEVELS = 32  # potential bins per copper segment
 SMOOTH_PASSES = 2  # [1, 2, 1]/4 passes over the bin centroids (end points fixed)
