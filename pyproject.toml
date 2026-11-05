@@ -1,0 +1,45 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "loopviz"
+version = "0.1.0.dev0"
+description = "PCB current-loop visualizer: DC current spreading, loop area and loop-inductance estimates for power hot loops"
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{ name = "Leonardo" }]
+dependencies = [
+    "numpy>=1.26",
+    "scipy>=1.11",
+    "shapely>=2.0",
+    "pillow>=10.0",
+    "fastapi>=0.110",
+    "uvicorn>=0.29",
+    "typer>=0.12",
+    "matplotlib>=3.8",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.5", "httpx>=0.27"]
+amg = ["pyamg>=5.0"]
+
+[project.scripts]
+loopviz = "loopviz.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/loopviz"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "kicad: needs a local KiCad installation (kicad-cli / pcbnew); skipped otherwise",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E741"]

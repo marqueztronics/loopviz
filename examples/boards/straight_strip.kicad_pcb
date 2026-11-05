@@ -1,0 +1,174 @@
+(kicad_pcb
+	(version 20241229)
+	(generator "loopviz-synth")
+	(generator_version "0.1")
+	(general
+		(thickness 1.6000)
+		(legacy_teardrops no)
+	)
+	(paper "A4")
+	(title_block
+		(title "straight_strip")
+	)
+	(layers
+		(0 "F.Cu" signal)
+		(2 "B.Cu" signal)
+		(9 "F.Adhes" user "F.Adhesive")
+		(11 "B.Adhes" user "B.Adhesive")
+		(13 "F.Paste" user)
+		(15 "B.Paste" user)
+		(5 "F.SilkS" user "F.Silkscreen")
+		(7 "B.SilkS" user "B.Silkscreen")
+		(1 "F.Mask" user)
+		(3 "B.Mask" user)
+		(17 "Dwgs.User" user "User.Drawings")
+		(19 "Cmts.User" user "User.Comments")
+		(25 "Edge.Cuts" user)
+		(27 "Margin" user)
+		(31 "F.CrtYd" user "F.Courtyard")
+		(29 "B.CrtYd" user "B.Courtyard")
+		(35 "F.Fab" user)
+		(33 "B.Fab" user)
+	)
+	(setup
+		(stackup
+			(layer "F.Mask"
+				(type "Top Solder Mask")
+				(thickness 0.01)
+			)
+			(layer "F.Cu"
+				(type "copper")
+				(thickness 0.035)
+			)
+			(layer "dielectric 1"
+				(type "core")
+				(thickness 1.53)
+				(material "FR4")
+				(epsilon_r 4.5)
+				(loss_tangent 0.02)
+			)
+			(layer "B.Cu"
+				(type "copper")
+				(thickness 0.035)
+			)
+			(layer "B.Mask"
+				(type "Bottom Solder Mask")
+				(thickness 0.01)
+			)
+			(copper_finish "None")
+			(dielectric_constraints no)
+		)
+		(pad_to_mask_clearance 0)
+		(allow_soldermask_bridges_in_footprints no)
+	)
+	(net 0 "")
+	(net 1 "SIG")
+	(footprint "loopviz:TP"
+		(layer "F.Cu")
+		(uuid "0329bef3-3201-5cea-b1cc-076aed6011ca")
+		(at 101.0000 100.0000)
+		(property "Reference" "TP1"
+			(at 0 -2.5 0)
+			(layer "F.SilkS")
+			(uuid "54832e65-7cee-5d35-b812-497796a07a03")
+			(effects
+				(font
+					(size 0.8 0.8)
+					(thickness 0.12)
+				)
+			)
+		)
+		(property "Value" "TP"
+			(at 0 2.5 0)
+			(layer "F.Fab")
+			(uuid "2d847b9f-8ce7-5a06-b1e0-dbbb6dbd8c7e")
+			(effects
+				(font
+					(size 0.8 0.8)
+					(thickness 0.12)
+				)
+			)
+		)
+		(attr smd)
+		(pad "1" smd rect
+			(at 0.0000 0.0000)
+			(size 2.0 2.0)
+			(layers "F.Cu" "F.Paste" "F.Mask")
+			(net 1 "SIG")
+			(uuid "eec9074d-e92c-51dd-a1b5-57c68a32ab4e")
+		)
+	)
+	(footprint "loopviz:TP"
+		(layer "F.Cu")
+		(uuid "2e5ba954-aa6f-5a80-8f69-eab952d07d85")
+		(at 129.0000 100.0000)
+		(property "Reference" "TP2"
+			(at 0 -2.5 0)
+			(layer "F.SilkS")
+			(uuid "678acb23-2267-5f0c-bfff-339961b4abad")
+			(effects
+				(font
+					(size 0.8 0.8)
+					(thickness 0.12)
+				)
+			)
+		)
+		(property "Value" "TP"
+			(at 0 2.5 0)
+			(layer "F.Fab")
+			(uuid "5baf3695-86a0-5f5b-a7d4-7b67ae6607a3")
+			(effects
+				(font
+					(size 0.8 0.8)
+					(thickness 0.12)
+				)
+			)
+		)
+		(attr smd)
+		(pad "1" smd rect
+			(at 0.0000 0.0000)
+			(size 2.0 2.0)
+			(layers "F.Cu" "F.Paste" "F.Mask")
+			(net 1 "SIG")
+			(uuid "173d8730-95b5-5d37-8548-e5142c602fe0")
+		)
+	)
+	(gr_rect
+		(start 95 95)
+		(end 135 105)
+		(stroke
+			(width 0.05)
+			(type default)
+		)
+		(fill no)
+		(layer "Edge.Cuts")
+		(uuid "6e6eae33-dd76-5746-ab0f-3eb7508ae3ba")
+	)
+	(zone
+		(net 1)
+		(net_name "SIG")
+		(layer "F.Cu")
+		(uuid "e9b60a9f-9bb2-597d-b125-07fd2f8e6414")
+		(hatch edge 0.5)
+		(connect_pads yes
+			(clearance 0.25)
+		)
+		(min_thickness 0.2)
+		(filled_areas_thickness no)
+		(fill yes
+			(thermal_gap 0.5)
+			(thermal_bridge_width 0.5)
+		)
+		(polygon
+			(pts
+				(xy 130.0000 99.0000) (xy 130.0000 101.0000) (xy 100.0000 101.0000) (xy 100.0000 99.0000)
+			)
+		)
+		(filled_polygon
+			(layer "F.Cu")
+			(pts
+				(xy 100.0000 99.0000) (xy 100.0000 101.0000) (xy 130.0000 101.0000) (xy 130.0000 99.0000)
+			)
+		)
+	)
+)
