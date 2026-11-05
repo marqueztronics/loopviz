@@ -1,0 +1,99 @@
+"""Local web backend. Holds loaded boards in memory (single user, localhost only)."""
+
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from loopviz.io.base import load_board
+from loopviz.model.board import Board
+from loopviz.model.loop import LoopDefinition
+from loopviz.server.serialize import board_to_json
+
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+class LoopRequest(BaseModel):
+    pads: str
+    name: str = "loop"
+
+
+def create_app(initial_boards: list[str | Path] | None = None) -> FastAPI:
+    app = FastAPI(title="loopviz", version="0.1")
+    app.add_middleware(GZipMiddleware, minimum_size=2048)  # board JSON compresses ~5x
+    boards: dict[str, Board] = {}
+    cache: dict[str, dict] = {}
+
+    def _add(board: Board) -> str:
+        bid = chr(ord("a") + len(boards))
+        boards[bid] = board
+        return bid
+
+    for p in initial_boards or []:
+        _add(load_board(p))
+
+    def _get(bid: str) -> Board:
+        if bid not in boards:
+            raise HTTPException(404, f"no board '{bid}'")
+        return boards[bid]
+
+    @app.get("/api/boards")
+    def list_boards() -> list[dict]:
+        return [{"id": k, "source": Path(b.source).name, "warnings": len(b.warnings)} for k, b in boards.items()]
+
+    @app.get("/api/boards/{bid}")
+    def get_board(bid: str) -> dict:
+        if bid not in cache:
+            cache[bid] = board_to_json(_get(bid), bid)
+        return cache[bid]
+
+    @app.post("/api/boards")
+    async def upload_board(request: Request, filename: str = "upload.kicad_pcb") -> dict:
+        """Upload a board as the raw request body (keeps us free of multipart deps)."""
+        data = await request.body()
+        suffix = Path(filename).suffix or ".kicad_pcb"
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / ("board" + suffix)
+            p.write_bytes(data)
+            try:
+                board = load_board(p)
+            except Exception as e:  # report parser problems to the UI instead of a 500
+                raise HTTPException(400, f"could not load {filename}: {e}") from e
+        board.source = filename
+        return {"id": _add(board)}
+
+    @app.post("/api/boards/{bid}/loop/validate")
+    def validate_loop(bid: str, req: LoopRequest) -> dict:
+        board = _get(bid)
+        try:
+            loop = LoopDefinition.parse(req.pads, req.name)
+        except ValueError as e:
+            return {"ok": False, "segments": [], "error": str(e)}
+        segs = loop.segments(board)
+        return {
+            "ok": all(s.kind != "invalid" for s in segs),
+            "pads": loop.to_text(),
+            "segments": [
+                {"index": s.index, "kind": s.kind, "net": s.net, "refs": list(s.refs), "problem": s.problem}
+                for s in segs
+            ],
+        }
+
+    if (STATIC_DIR / "index.html").exists():
+        app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
+    else:
+
+        @app.get("/", response_class=HTMLResponse)
+        def no_frontend() -> str:
+            return (
+                "<h1>loopviz API is running</h1><p>The web UI is not built. Run <code>npm install && "
+                "npm run build</code> in <code>web/</code>, or <code>npm run dev</code> for development.</p>"
+            )
+
+    return app

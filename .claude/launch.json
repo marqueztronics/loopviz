@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "loopviz",
+      "runtimeExecutable": ".venv/Scripts/loopviz.exe",
+      "runtimeArgs": ["serve", "examples/boards/buck_good.kicad_pcb", "examples/boards/buck_bad.kicad_pcb", "examples/boards/plane_slot.kicad_pcb", "--no-open"],
+      "port": 8765
+    }
+  ]
+}

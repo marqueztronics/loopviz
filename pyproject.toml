@@ -42,4 +42,4 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP"]
-ignore = ["E741"]
+ignore = ["E741", "B008"]  # B008: typer declares options via call defaults
