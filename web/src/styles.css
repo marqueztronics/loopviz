@@ -8,7 +8,11 @@
   --warn: #e6b450;
   --err: #ff6b6b;
   color-scheme: dark;
-  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-family:
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
   font-size: 13px;
 }
 * {
@@ -337,4 +341,17 @@ details summary {
 }
 .main.with-xsec .colorbar {
   bottom: 200px;
+}
+.seg-toggle button {
+  flex: 1;
+}
+.headline .big.hot {
+  color: #ff8a3d;
+}
+.dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-right: 4px;
 }

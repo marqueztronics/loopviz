@@ -1,4 +1,4 @@
-import type { BoardJ, LoopValidation, SolveResult } from './types'
+import type { BoardJ, LoopValidation, SolveResult, SwitchingResult } from './types'
 
 async function json<T>(r: Response): Promise<T> {
   if (!r.ok) {
@@ -32,4 +32,10 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pads, settings }),
     }).then((r) => json<SolveResult>(r)),
+  solveSwitching: (id: string, on: string, off: string, settings: Record<string, unknown>) =>
+    fetch(`/api/boards/${id}/solve_switching`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ on: { pads: on, name: 'on' }, off: { pads: off, name: 'off' }, settings }),
+    }).then((r) => json<SwitchingResult>(r)),
 }

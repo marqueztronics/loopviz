@@ -3,7 +3,7 @@
 // inside cached Path2D objects; only the view transform changes while navigating.
 
 import { codeToJ, ramp, type DecodedLayer } from './heatmap'
-import type { BoardJ, PadJ, Rings, SolveResult } from './types'
+import type { BoardJ, GeometryJ, PadJ, Rings, SolveResult } from './types'
 
 const LAYER_COLORS: Record<string, string> = {
   'F.Cu': '#c83434',
@@ -50,6 +50,12 @@ function ringsPath(rings: Rings, into = new Path2D()): Path2D {
   return into
 }
 
+export interface OverlayPath {
+  geometry: GeometryJ
+  components: Set<number> // segment indices that run through a component (drawn dashed)
+  color: string | null
+}
+
 export class BoardView {
   private ctx: CanvasRenderingContext2D
   private board: BoardJ | null = null
@@ -75,7 +81,9 @@ export class BoardView {
   showHeat = true
   showArrows = true
   showPath = true
-  pathHover: number | null = null // index into heat.result.geometry.path
+  /** solved current paths to draw; color null = colour by depth (single-loop view) */
+  paths: OverlayPath[] = []
+  pathHover: number | null = null // index into paths[0].geometry.path
 
   onHover: (mm: [number, number], hit: Hit | null) => void = () => {}
   onClick: (mm: [number, number], hit: Hit | null, ev: MouseEvent) => void = () => {}
@@ -248,22 +256,23 @@ export class BoardView {
     ctx.stroke(this.edgePath)
 
     if (this.heatVisible()) this.drawHeat(ctx)
-    if (this.showPath && this.heat?.result.geometry) this.drawPath(ctx)
+    if (this.showPath) this.paths.forEach((op, i) => this.drawPath(ctx, op, i === 0))
     this.drawLoop(ctx)
   }
 
-  /** Current-centroid loop path (top view): shaded enclosed area, line coloured by depth. */
-  private drawPath(ctx: CanvasRenderingContext2D) {
-    const g = this.heat!.result.geometry!
+  /** Current-centroid loop path (top view): shaded enclosed area, line coloured by depth
+   *  (or in the path's own colour), dashed through components. */
+  private drawPath(ctx: CanvasRenderingContext2D, op: OverlayPath, primary: boolean) {
+    const g = op.geometry
     const pts = g.path
     if (pts.length < 2) return
     const b = this.board!
     const px = 1 / this.scale
     const zTop = Math.max(...g.layers.map((l) => l.z_mm))
-    const comp = new Set(this.heat!.result.segments.filter((s) => s.kind === 'component').map((s) => s.index))
+    const comp = op.components
     // enclosed area
-    ctx.globalAlpha = 0.16
-    ctx.fillStyle = '#00ffd0'
+    ctx.globalAlpha = op.color ? 0.1 : 0.16
+    ctx.fillStyle = op.color ?? '#00ffd0'
     ctx.beginPath()
     pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)))
     ctx.closePath()
@@ -291,7 +300,13 @@ export class BoardView {
       ctx.lineTo(c.x, c.y)
       ctx.stroke()
       const li = nearest((a.z + c.z) / 2)
-      ctx.strokeStyle = through ? '#ffd27f' : a.z >= zTop - 1e-3 ? '#ffffff' : layerColor(g.layers[li].name, b.layers.indexOf(g.layers[li].name))
+      ctx.strokeStyle = op.color
+        ? op.color
+        : through
+          ? '#ffd27f'
+          : a.z >= zTop - 1e-3
+            ? '#ffffff'
+            : layerColor(g.layers[li].name, b.layers.indexOf(g.layers[li].name))
       ctx.lineWidth = 2.5 * px
       ctx.stroke()
     }
@@ -299,7 +314,7 @@ export class BoardView {
     // direction chevrons every ~1/12 of the length
     const total = pts[pts.length - 1].s
     const step = total / 12
-    ctx.fillStyle = '#00ffd0'
+    ctx.fillStyle = op.color ?? '#00ffd0'
     for (let i = 1, next = step / 2; i < pts.length; i++) {
       const a = pts[i - 1]
       const c = pts[i]
@@ -321,7 +336,7 @@ export class BoardView {
         next += step
       }
     }
-    if (this.pathHover !== null && pts[this.pathHover]) {
+    if (primary && this.pathHover !== null && pts[this.pathHover]) {
       const p = pts[this.pathHover]
       ctx.strokeStyle = '#ff4fd8'
       ctx.lineWidth = 2.5 * px
@@ -373,7 +388,7 @@ export class BoardView {
         }
     // pick-order preview (straight lines between picked pads; NOT the current path) — hidden once
     // the solved current path is drawn, so the two are not confused
-    const solvedPath = this.showPath && !!this.heat?.result.geometry
+    const solvedPath = this.showPath && this.paths.length > 0
     if (this.heatVisible()) ctx.globalAlpha = 0.25
     if (solvedPath) ctx.globalAlpha = 0
     ctx.setLineDash([6 * px, 4 * px])
@@ -500,7 +515,8 @@ export class BoardView {
           for (const pad of fp.pads) {
             if (!pad.layers.includes(l)) continue
             const p = this.padPaths.get(pad.id + '@' + pad.x + ',' + pad.y)
-            if (p && ctx.isPointInPath(p, x, y, 'nonzero')) return { kind: 'pad', net: pad.net, layer: l, pad, ref: fp.ref }
+            if (p && ctx.isPointInPath(p, x, y, 'nonzero'))
+              return { kind: 'pad', net: pad.net, layer: l, pad, ref: fp.ref }
           }
       }
       for (const v of b.vias) {
@@ -513,7 +529,8 @@ export class BoardView {
           ctx.lineWidth = t.w
           if (ctx.isPointInStroke(t.path, x, y)) return { kind: 'track', net: t.net, layer: l }
         }
-        for (const [net, p] of lp.zones) if (ctx.isPointInPath(p, x, y, 'evenodd')) return { kind: 'zone', net, layer: l }
+        for (const [net, p] of lp.zones)
+          if (ctx.isPointInPath(p, x, y, 'evenodd')) return { kind: 'zone', net, layer: l }
       }
       return null
     } finally {
@@ -525,20 +542,36 @@ export class BoardView {
 
   private installInput() {
     const c = this.canvas
-    let drag: { x: number; y: number; ox: number; oy: number; moved: boolean } | null = null
-    c.addEventListener('wheel', (e) => {
-      e.preventDefault()
-      const r = c.getBoundingClientRect()
-      const [mx, my] = this.toMM(e.clientX - r.left, e.clientY - r.top)
-      const f = Math.exp(-e.deltaY * 0.0015)
-      this.scale = Math.min(Math.max(this.scale * f, 0.5), 2000)
-      this.userMoved = true
-      this.ox = mx - (e.clientX - r.left) / this.scale
-      this.oy = my - (e.clientY - r.top) / this.scale
-      this.requestRender()
-    }, { passive: false })
+    let drag: {
+      x: number
+      y: number
+      ox: number
+      oy: number
+      moved: boolean
+    } | null = null
+    c.addEventListener(
+      'wheel',
+      (e) => {
+        e.preventDefault()
+        const r = c.getBoundingClientRect()
+        const [mx, my] = this.toMM(e.clientX - r.left, e.clientY - r.top)
+        const f = Math.exp(-e.deltaY * 0.0015)
+        this.scale = Math.min(Math.max(this.scale * f, 0.5), 2000)
+        this.userMoved = true
+        this.ox = mx - (e.clientX - r.left) / this.scale
+        this.oy = my - (e.clientY - r.top) / this.scale
+        this.requestRender()
+      },
+      { passive: false },
+    )
     c.addEventListener('mousedown', (e) => {
-      drag = { x: e.clientX, y: e.clientY, ox: this.ox, oy: this.oy, moved: false }
+      drag = {
+        x: e.clientX,
+        y: e.clientY,
+        ox: this.ox,
+        oy: this.oy,
+        moved: false,
+      }
     })
     window.addEventListener('mousemove', (e) => {
       const r = c.getBoundingClientRect()

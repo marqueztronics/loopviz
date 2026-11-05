@@ -120,6 +120,31 @@ export interface GeometryJ {
   warnings: string[]
 }
 
+export type ViewKey = 'on' | 'off' | 'hot'
+
+export interface SwitchingResult {
+  kind: 'switching'
+  on: SolveResult
+  off: SolveResult
+  hot: SolveResult // geometry null; segments empty
+  summary: {
+    l_hot_nh: number
+    l_hot_geom_nh: number
+    l_hot_pkg_nh: number
+    l_on_nh: number
+    l_off_nh: number
+    m_on_off_nh: number
+    area_hot_top_mm2: number
+    area_hot_vertical_mm2: number
+    r_on_mohm: number
+    r_off_mohm: number
+    hot_components: string[]
+    shared_components: string[]
+  }
+  assumptions: { name: string; text: string }[]
+  warnings: string[]
+}
+
 export interface SolveResult {
   mode: 'dc'
   loop: { name: string; pads: string }

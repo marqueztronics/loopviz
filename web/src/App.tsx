@@ -1,14 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from './api'
-import { BoardView, layerColor, type Hit } from './BoardView'
-import { colorize, decodeResult, ramp, type DecodedLayer, type ScaleMode } from './heatmap'
+import { BoardView, layerColor, type Hit, type OverlayPath } from './BoardView'
+import { colorize, decodeResult, ramp, type DecodedLayer, type Palette, type ScaleMode } from './heatmap'
 import { fmtJ } from './format'
 import { addPad, loopFromText, loopToText, type LoopNodes } from './loop'
 import { CrossSection } from './CrossSection'
-import { Results } from './Results'
-import type { BoardJ, LoopValidation, SolveResult } from './types'
+import { Results, SwitchingSummary } from './Results'
+import type { BoardJ, LoopValidation, SolveResult, SwitchingResult, ViewKey } from './types'
 
 type Mode = 'inspect' | 'pick'
+type LoopKey = 'single' | 'on' | 'off'
+const LOOP_KEYS: LoopKey[] = ['single', 'on', 'off']
+const PATH_COLOR = { on: '#4fc3ff', off: '#9dff6a' }
+
+const componentSegments = (r: SolveResult) =>
+  new Set(r.segments.filter((s) => s.kind === 'component').map((s) => s.index))
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -20,14 +26,44 @@ export default function App() {
   const [active, setActive] = useState('F.Cu')
   const [net, setNet] = useState<string | null>(null)
   const [netFilter, setNetFilter] = useState('')
-  const [hover, setHover] = useState<{ mm: [number, number]; hit: Hit | null } | null>(null)
+  const [hover, setHover] = useState<{
+    mm: [number, number]
+    hit: Hit | null
+  } | null>(null)
   const [mode, setMode] = useState<Mode>('inspect')
-  const [loop, setLoop] = useState<LoopNodes>([])
+  const [loopMode, setLoopMode] = useState<'single' | 'switching'>('single')
+  const [swTarget, setSwTarget] = useState<'on' | 'off'>('on')
+  const [loops, setLoops] = useState<Record<LoopKey, LoopNodes>>({
+    single: [],
+    on: [],
+    off: [],
+  })
+  const editKey: LoopKey = loopMode === 'single' ? 'single' : swTarget
+  const loop = loops[editKey]
+  const setLoop = (f: LoopNodes | ((l: LoopNodes) => LoopNodes)) =>
+    setLoops((ls) => ({
+      ...ls,
+      [editKey]: typeof f === 'function' ? f(ls[editKey]) : f,
+    }))
   const [loopName, setLoopName] = useState('hot')
-  const [draft, setDraft] = useState('') // raw textarea text, so typing spaces is not normalised away
-  const [validation, setValidation] = useState<LoopValidation | null>(null)
-  const [result, setResult] = useState<SolveResult | null>(null)
-  const [decoded, setDecoded] = useState<Map<string, DecodedLayer> | null>(null)
+  // raw textarea text per loop, so typing spaces is not normalised away and switching loops shows the right text
+  const [drafts, setDrafts] = useState<Record<LoopKey, string>>({ single: '', on: '', off: '' })
+  const draft = drafts[editKey]
+  const setDraft = (t: string) => setDrafts((d) => ({ ...d, [editKey]: t }))
+  const [validations, setValidations] = useState<Record<LoopKey, LoopValidation | null>>({
+    single: null,
+    on: null,
+    off: null,
+  })
+  const validation = validations[editKey]
+  const [result, setResult] = useState<SolveResult | null>(null) // single-loop result
+  const [sw, setSw] = useState<SwitchingResult | null>(null) // on/off/hot result
+  const [view, setView] = useState<ViewKey>('hot')
+  const [decodedAll, setDecodedAll] = useState<Partial<Record<LoopKey | ViewKey, Map<string, DecodedLayer>>>>({})
+  const shownKey: LoopKey | ViewKey = sw ? view : 'single'
+  const shown: SolveResult | null = sw ? sw[view] : result
+  const decoded = decodedAll[shownKey] ?? null
+  const palette: Palette = shownKey === 'on' ? 'blue' : shownKey === 'off' ? 'green' : 'inferno'
   const [solving, setSolving] = useState(false)
   const [solveError, setSolveError] = useState<string | null>(null)
   const [scaleMode, setScaleMode] = useState<ScaleMode>('log')
@@ -40,7 +76,11 @@ export default function App() {
   const [cellMm, setCellMm] = useState('')
 
   // ---- board loading ------------------------------------------------------------------
-  const refreshBoards = () => api.listBoards().then(setBoards).catch((e) => setError(String(e)))
+  const refreshBoards = () =>
+    api
+      .listBoards()
+      .then(setBoards)
+      .catch((e) => setError(String(e)))
   useEffect(() => {
     refreshBoards()
   }, [])
@@ -56,9 +96,11 @@ export default function App() {
       setVisible(new Set(b.layers))
       setActive(b.layers[0])
       setNet(null)
-      setLoop([])
+      setLoops({ single: [], on: [], off: [] })
+      setDrafts({ single: '', on: '', off: '' })
       setResult(null)
-      setDecoded(null)
+      setSw(null)
+      setDecodedAll({})
       setSolveError(null)
       setError(null)
     } catch (e) {
@@ -93,31 +135,67 @@ export default function App() {
     v.loop = { nodes: loop.map((n, i) => ({ label: String(i + 1), pads: n })) }
     v.showHeat = showHeat
     v.showArrows = showArrows
-    v.heat = result && decoded ? { result, layers: decoded } : null
+    v.heat = shown && decoded ? { result: shown, layers: decoded } : null
     v.showPath = showPath
+    v.paths = paths
     v.pathHover = pathHover
     v.requestRender()
-  }, [visible, active, net, loop, result, decoded, showHeat, showArrows, showPath, pathHover])
+  })
+
+  // solved paths to draw: the single loop coloured by depth, or the on/off paths in their colours
+  const paths: OverlayPath[] = useMemo(() => {
+    if (sw) {
+      const keys: ('on' | 'off')[] = view === 'hot' ? ['on', 'off'] : [view]
+      return keys
+        .filter((k) => sw[k].geometry)
+        .map((k) => ({
+          geometry: sw[k].geometry!,
+          components: componentSegments(sw[k]),
+          color: PATH_COLOR[k],
+        }))
+    }
+    return result?.geometry
+      ? [
+          {
+            geometry: result.geometry,
+            components: componentSegments(result),
+            color: null,
+          },
+        ]
+      : []
+  }, [sw, view, result])
 
   useEffect(() => {
-    if (result && decoded) {
-      colorize(decoded, result, scaleMode)
+    if (shown && decoded) {
+      colorize(decoded, shown, scaleMode, palette)
       viewRef.current?.requestRender()
     }
-  }, [result, decoded, scaleMode])
+  }, [shown, decoded, scaleMode, palette])
 
   const runSolve = async () => {
     if (!board) return
     setSolving(true)
     setSolveError(null)
     try {
-      const settings: Record<string, unknown> = { current_a: Number(currentA) || 1 }
+      const settings: Record<string, unknown> = {
+        current_a: Number(currentA) || 1,
+      }
       if (cellMm.trim()) settings.cell_mm = Number(cellMm)
-      const r = await api.solve(board.id, loopText, settings)
-      const d = await decodeResult(r)
-      colorize(d, r, scaleMode)
-      setResult(r)
-      setDecoded(d)
+      let r: SolveResult
+      if (loopMode === 'single') {
+        r = await api.solve(board.id, loopToText(loops.single), settings)
+        setDecodedAll({ single: await decodeResult(r) })
+        setResult(r)
+        setSw(null)
+      } else {
+        const s = await api.solveSwitching(board.id, loopToText(loops.on), loopToText(loops.off), settings)
+        const [on, off, hot] = await Promise.all([decodeResult(s.on), decodeResult(s.off), decodeResult(s.hot)])
+        setDecodedAll({ on, off, hot })
+        setSw(s)
+        setResult(null)
+        setView('hot')
+        r = s.hot
+      }
       // show the layer that carries the most current density first
       const best = [...r.layers].sort((a, b) => b.max_j_a_mm2 - a.max_j_a_mm2)[0]
       if (best && !visible.has(best.name)) setVisible(new Set([...visible, best.name]))
@@ -143,7 +221,7 @@ export default function App() {
         setNet(hit && hit.net ? (hit.net === net ? null : hit.net) : null)
       }
     }
-  }, [mode, net])
+  }, [mode, net, editKey])
 
   // validate the loop on the server whenever it changes
   const loopText = loopToText(loop)
@@ -151,17 +229,30 @@ export default function App() {
   useEffect(() => {
     if (loopToText(loopFromText(draft)) !== loopText) setDraft(loopText)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loopText])
+  }, [loopText, editKey])
+  const loopTexts = LOOP_KEYS.map((k) => loopToText(loops[k])).join('\n')
   useEffect(() => {
-    if (!board || loop.length === 0) {
-      setValidation(null)
-      return
-    }
+    if (!board) return
     const t = setTimeout(() => {
-      api.validateLoop(board.id, loopText).then(setValidation).catch((e) => setError(String(e)))
+      for (const k of LOOP_KEYS) {
+        const text = loopToText(loops[k])
+        if (!text) {
+          setValidations((v) => ({ ...v, [k]: null }))
+          continue
+        }
+        api
+          .validateLoop(board.id, text)
+          .then((r) => setValidations((v) => ({ ...v, [k]: r })))
+          .catch((e) => setError(String(e)))
+      }
     }, 150)
     return () => clearTimeout(t)
-  }, [board, loopText, loop.length])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [board, loopTexts])
+  const canSolve = loopMode === 'single' ? !!validations.single?.ok : !!validations.on?.ok && !!validations.off?.ok
+  const stale = sw
+    ? sw.on.loop.pads !== loopToText(loops.on) || sw.off.loop.pads !== loopToText(loops.off)
+    : !!result && result.loop.pads !== loopToText(loops.single)
 
   const hoverJ = hover && viewRef.current ? viewRef.current.heatAt(hover.mm[0], hover.mm[1]) : null
 
@@ -171,7 +262,15 @@ export default function App() {
   )
 
   const downloadLoop = () => {
-    const blob = new Blob([JSON.stringify({ name: loopName, pads: loopText, components: {} }, null, 2)], {
+    const content =
+      loopMode === 'single'
+        ? { name: loopName, pads: loopText, components: {} }
+        : {
+            name: loopName,
+            on: { name: 'on', pads: loopToText(loops.on), components: {} },
+            off: { name: 'off', pads: loopToText(loops.off), components: {} },
+          }
+    const blob = new Blob([JSON.stringify(content, null, 2)], {
       type: 'application/json',
     })
     const a = document.createElement('a')
@@ -247,9 +346,9 @@ export default function App() {
                 <span className="muted small">
                   {(c.thickness_mm * 1000).toFixed(0)} µm · z {c.z_mm.toFixed(3)}
                 </span>
-                {result && (
+                {shown && (
                   <span className="small jmax" title="peak current density on this layer">
-                    {fmtJ(result.layers.find((l) => l.name === c.name)?.max_j_a_mm2 ?? 0)}
+                    {fmtJ(shown.layers.find((l) => l.name === c.name)?.max_j_a_mm2 ?? 0)}
                   </span>
                 )}
               </div>
@@ -260,7 +359,12 @@ export default function App() {
         {board && (
           <section>
             <h2>
-              Nets {net && <a className="links" onClick={() => setNet(null)}>clear “{net}”</a>}
+              Nets{' '}
+              {net && (
+                <a className="links" onClick={() => setNet(null)}>
+                  clear “{net}”
+                </a>
+              )}
             </h2>
             <input placeholder="filter nets…" value={netFilter} onChange={(e) => setNetFilter(e.target.value)} />
             <div className="netlist">
@@ -276,8 +380,40 @@ export default function App() {
         {board && (
           <section>
             <h2>Loop</h2>
+            <div className="row seg-toggle">
+              <button className={loopMode === 'single' ? 'on' : ''} onClick={() => setLoopMode('single')}>
+                Single loop
+              </button>
+              <button className={loopMode === 'switching' ? 'on' : ''} onClick={() => setLoopMode('switching')}>
+                Switching: on / off
+              </button>
+            </div>
+            {loopMode === 'switching' && (
+              <>
+                <div className="muted small">
+                  Describe the on-state and the off-state current loops, each in the direction the current flows. The
+                  hot loop is their difference: what they share (inductor, output cap) cancels.
+                </div>
+                <div className="row seg-toggle">
+                  {(['on', 'off'] as const).map((k) => (
+                    <button
+                      key={k}
+                      className={swTarget === k ? 'on' : ''}
+                      onClick={() => setSwTarget(k)}
+                      style={{ borderColor: PATH_COLOR[k] }}
+                    >
+                      {k === 'on' ? 'Edit on-state' : 'Edit off-state'}{' '}
+                      {validations[k]?.ok ? '✓' : loops[k].length ? '✖' : ''}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
             <div className="row">
-              <button className={mode === 'pick' ? 'on' : ''} onClick={() => setMode(mode === 'pick' ? 'inspect' : 'pick')}>
+              <button
+                className={mode === 'pick' ? 'on' : ''}
+                onClick={() => setMode(mode === 'pick' ? 'inspect' : 'pick')}
+              >
                 {mode === 'pick' ? '● Picking pads' : 'Pick pads'}
               </button>
               <button onClick={() => setLoop(loop.slice(0, -1))} disabled={!loop.length}>
@@ -288,7 +424,10 @@ export default function App() {
               </button>
             </div>
             <div className="muted small">
-              click = next node · shift+click = same terminal (pad group) · alt/ctrl+click = parallel branch
+              Click pads in the order the current flows. Pads on the same net are joined by copper automatically; two
+              pads of one part are joined through that part. <b>shift+click</b>: another pin of the same terminal (e.g.
+              an IC&apos;s GND pins) · <b>ctrl/alt+click</b>: a parallel part (e.g. a second input cap; its other pad
+              goes in the matching position of the next node).
             </div>
             <input value={loopName} onChange={(e) => setLoopName(e.target.value)} placeholder="loop name" />
             <textarea
@@ -325,30 +464,31 @@ export default function App() {
                 I <input className="num" value={currentA} onChange={(e) => setCurrentA(e.target.value)} /> A
               </label>
               <label className="small" title="raster cell size; empty = automatic">
-                cell <input className="num" value={cellMm} placeholder="auto" onChange={(e) => setCellMm(e.target.value)} /> mm
+                cell{' '}
+                <input className="num" value={cellMm} placeholder="auto" onChange={(e) => setCellMm(e.target.value)} />{' '}
+                mm
               </label>
-              <button className="primary" onClick={runSolve} disabled={!validation?.ok || solving}>
-                {solving ? 'Solving…' : 'Solve DC'}
+              <button className="primary" onClick={runSolve} disabled={!canSolve || solving}>
+                {solving ? 'Solving…' : loopMode === 'single' ? 'Solve DC' : 'Solve on / off / hot'}
               </button>
             </div>
             {solveError && <div className="err small">{solveError}</div>}
-            {result && result.loop.pads !== loopText && (
-              <div className="warn small">Results are for an older loop definition — solve again.</div>
-            )}
+            {stale && <div className="warn small">Results are for an older loop definition — solve again.</div>}
             <div className="row">
               <button onClick={() => navigator.clipboard.writeText(loopText)} disabled={!loop.length}>
                 Copy text
               </button>
-              <button onClick={downloadLoop} disabled={!validation?.ok}>
+              <button onClick={downloadLoop} disabled={!canSolve}>
                 Download .loop.json
               </button>
             </div>
           </section>
         )}
 
-        {result && (
+        {sw && <SwitchingSummary sw={sw} view={view} setView={setView} />}
+        {shown && (
           <Results
-            result={result}
+            result={shown}
             scaleMode={scaleMode}
             setScaleMode={setScaleMode}
             showHeat={showHeat}
@@ -363,15 +503,17 @@ export default function App() {
         )}
       </aside>
 
-      <main className={'main' + (result?.geometry && showXsec ? ' with-xsec' : '')}>
+      <main className={'main' + (shown?.geometry && showXsec ? ' with-xsec' : '')}>
         <canvas ref={canvasRef} className={mode === 'pick' ? 'pick' : ''} />
-        {result?.geometry && showXsec && (
-          <CrossSection result={result} boardLayers={board?.layers ?? []} hover={pathHover} setHover={setPathHover} />
+        {shown?.geometry && showXsec && (
+          <CrossSection result={shown} boardLayers={board?.layers ?? []} hover={pathHover} setHover={setPathHover} />
         )}
         <div className="toolbar">
           <button onClick={() => viewRef.current?.fit()}>Fit</button>
         </div>
-        {result && showHeat && <ColorBar result={result} mode={scaleMode} layer={active} />}
+        {shown && showHeat && (
+          <ColorBar result={shown} mode={scaleMode} layer={active} palette={palette} view={sw ? view : null} />
+        )}
         <footer className="status">
           {hover && (
             <>
@@ -381,7 +523,8 @@ export default function App() {
               {hover.hit && (
                 <span>
                   {hover.hit.kind}
-                  {hover.hit.pad && ` ${hover.hit.pad.id}${hover.hit.pad.pinfunction ? ` (${hover.hit.pad.pinfunction})` : ''}`}
+                  {hover.hit.pad &&
+                    ` ${hover.hit.pad.id}${hover.hit.pad.pinfunction ? ` (${hover.hit.pad.pinfunction})` : ''}`}
                   {hover.hit.layer && ` on ${hover.hit.layer}`} · net <b>{hover.hit.net || '—'}</b>
                 </span>
               )}
@@ -399,9 +542,21 @@ export default function App() {
   )
 }
 
-function ColorBar({ result, mode, layer }: { result: SolveResult; mode: ScaleMode; layer: string }) {
+function ColorBar({
+  result,
+  mode,
+  layer,
+  palette,
+  view,
+}: {
+  result: SolveResult
+  mode: ScaleMode
+  layer: string
+  palette: Palette
+  view: ViewKey | null
+}) {
   const stops = Array.from({ length: 11 }, (_, i) => {
-    const [r, g, b] = ramp(i / 10)
+    const [r, g, b] = ramp(i / 10, palette)
     return `rgb(${r},${g},${b}) ${i * 10}%`
   }).join(', ')
   const s = result.scale
@@ -409,6 +564,7 @@ function ColorBar({ result, mode, layer }: { result: SolveResult; mode: ScaleMod
   return (
     <div className="colorbar">
       <div className="small">
+        {view && <b>{view === 'hot' ? 'hot loop (on − off)' : `${view}-state`} · </b>}
         |J| on <b>{layer}</b> · {mode} · I = {result.current_a} A · DC estimate
       </div>
       <div className="bar" style={{ background: `linear-gradient(to right, ${stops})` }} />

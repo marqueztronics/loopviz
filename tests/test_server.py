@@ -48,3 +48,22 @@ def test_solve_endpoint(synth_dir):
     assert any(a["name"] == "Loop inductance" for a in d["assumptions"])
     bad = client.post("/api/boards/a/solve", json={"pads": "Q1.D Q2.S"})
     assert bad.status_code == 422
+
+
+def test_solve_switching_endpoint(synth_dir):
+    client = TestClient(create_app([synth_dir / "buck_good.kicad_pcb"]))
+    r = client.post("/api/boards/a/solve_switching", json={
+        "on": {"pads": BUCK_LOOPS["on"], "name": "on"}, "off": {"pads": BUCK_LOOPS["off"], "name": "off"},
+        "settings": {"cell_mm": 0.1}})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["kind"] == "switching"
+    sm = d["summary"]
+    assert 0 < sm["l_hot_nh"] < sm["l_on_nh"]
+    assert sm["shared_components"] == ["C3", "L1"]
+    # one colour scale for the three views
+    assert d["on"]["scale"] == d["off"]["scale"] == d["hot"]["scale"]
+    assert d["hot"]["layers"][0]["png"] and d["on"]["geometry"]["path"] and d["off"]["geometry"]["path"]
+    assert any(a["name"] == "Hot loop" for a in d["assumptions"])
+    bad = client.post("/api/boards/a/solve_switching", json={"on": {"pads": "Q1.D Q2.S"}, "off": {"pads": "x"}})
+    assert bad.status_code == 422

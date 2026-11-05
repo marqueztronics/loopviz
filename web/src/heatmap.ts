@@ -3,17 +3,39 @@
 
 import type { SolveResult } from './types'
 
-// Perceptually ordered dark-to-bright ramp (inferno-like key points).
-const STOPS: [number, [number, number, number]][] = [
-  [0.0, [20, 11, 52]],
-  [0.2, [85, 15, 109]],
-  [0.4, [158, 42, 99]],
-  [0.6, [216, 69, 54]],
-  [0.8, [250, 145, 20]],
-  [1.0, [252, 255, 164]],
-]
+type Stops = [number, [number, number, number]][]
 
-export function ramp(t: number): [number, number, number] {
+// Dark-to-bright ramps. "inferno" (inferno-like key points) for single loops and the hot loop;
+// on-state and off-state currents get their own hue so the three views are never confused.
+const PALETTES: Record<Palette, Stops> = {
+  inferno: [
+    [0.0, [20, 11, 52]],
+    [0.2, [85, 15, 109]],
+    [0.4, [158, 42, 99]],
+    [0.6, [216, 69, 54]],
+    [0.8, [250, 145, 20]],
+    [1.0, [252, 255, 164]],
+  ],
+  blue: [
+    [0.0, [8, 18, 52]],
+    [0.3, [22, 64, 150]],
+    [0.6, [40, 140, 225]],
+    [0.85, [130, 210, 255]],
+    [1.0, [235, 250, 255]],
+  ],
+  green: [
+    [0.0, [8, 34, 20]],
+    [0.3, [18, 96, 48]],
+    [0.6, [60, 170, 70]],
+    [0.85, [170, 225, 95]],
+    [1.0, [245, 255, 205]],
+  ],
+}
+
+export type Palette = 'inferno' | 'blue' | 'green'
+
+export function ramp(t: number, palette: Palette = 'inferno'): [number, number, number] {
+  const STOPS = PALETTES[palette]
   t = Math.min(1, Math.max(0, t))
   for (let i = 1; i < STOPS.length; i++) {
     const [t1, c1] = STOPS[i]
@@ -35,11 +57,11 @@ export function codeToJ(code: number, s: SolveResult['scale']): number {
   return Math.pow(10, lo + ((code - 2) / 253) * s.decades)
 }
 
-function lut(mode: ScaleMode, s: SolveResult['scale']): Uint8ClampedArray {
+function lut(mode: ScaleMode, s: SolveResult['scale'], palette: Palette): Uint8ClampedArray {
   const out = new Uint8ClampedArray(256 * 4)
   for (let c = 2; c < 256; c++) {
     const t = mode === 'log' ? (c - 2) / 253 : codeToJ(c, s) / s.j_hi
-    const [r, g, b] = ramp(mode === 'log' ? t : Math.pow(t, 1)) // linear: fraction of max
+    const [r, g, b] = ramp(t, palette) // log: position in the decades; linear: fraction of max
     out.set([r, g, b, 235], c * 4)
   }
   out.set([215, 215, 215, 200], 4) // code 1: pads/vias
@@ -81,8 +103,13 @@ export async function decodeResult(r: SolveResult): Promise<Map<string, DecodedL
   return out
 }
 
-export function colorize(layers: Map<string, DecodedLayer>, r: SolveResult, mode: ScaleMode) {
-  const table = lut(mode, r.scale)
+export function colorize(
+  layers: Map<string, DecodedLayer>,
+  r: SolveResult,
+  mode: ScaleMode,
+  palette: Palette = 'inferno',
+) {
+  const table = lut(mode, r.scale, palette)
   for (const L of layers.values()) {
     const ctx = L.canvas.getContext('2d')!
     const img = ctx.createImageData(L.canvas.width, L.canvas.height)

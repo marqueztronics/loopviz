@@ -14,9 +14,10 @@ from pydantic import BaseModel
 from loopviz.assumptions import SolverSettings
 from loopviz.io.base import load_board
 from loopviz.loop.analysis import analyze
+from loopviz.loop.switching import analyze_switching
 from loopviz.model.board import Board
 from loopviz.model.loop import LoopDefinition
-from loopviz.server.results import solution_to_json
+from loopviz.server.results import solution_to_json, switching_to_json
 from loopviz.server.serialize import board_to_json
 from loopviz.solver.dc import LoopError, solve_loop
 
@@ -32,6 +33,18 @@ class SolveRequest(BaseModel):
     pads: str
     name: str = "loop"
     components: dict[str, dict] = {}
+    settings: dict = {}
+
+
+class LoopSpec(BaseModel):
+    pads: str
+    name: str = "loop"
+    components: dict[str, dict] = {}
+
+
+class SwitchingRequest(BaseModel):
+    on: LoopSpec
+    off: LoopSpec
     settings: dict = {}
 
 
@@ -107,6 +120,18 @@ def create_app(initial_boards: list[str | Path] | None = None) -> FastAPI:
         except (LoopError, ValueError) as e:
             raise HTTPException(422, str(e)) from e
         return solution_to_json(res, analyze(res, board))
+
+    @app.post("/api/boards/{bid}/solve_switching")
+    def solve_switching(bid: str, req: SwitchingRequest) -> dict:
+        """On-state and off-state loops on one network; the hot loop is their difference."""
+        board = _get(bid)
+        try:
+            on = LoopDefinition.from_json(req.on.model_dump())
+            off = LoopDefinition.from_json(req.off.model_dump())
+            sw = analyze_switching(board, on, off, SolverSettings.from_json(req.settings))
+        except (LoopError, ValueError) as e:
+            raise HTTPException(422, str(e)) from e
+        return switching_to_json(sw)
 
     if (STATIC_DIR / "index.html").exists():
         app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

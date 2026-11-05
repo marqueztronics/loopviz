@@ -89,7 +89,7 @@ export function CrossSection({ result, boardLayers, hover, setHover }: Props) {
       ctx.stroke()
       ctx.setLineDash([])
       const seg = result.segments[p.seg]
-      const label = seg ? (seg.kind === 'copper' ? seg.net ?? '' : seg.refs.join('∥')) : ''
+      const label = seg ? (seg.kind === 'copper' ? (seg.net ?? '') : seg.refs.join('∥')) : ''
       ctx.fillStyle = seg?.kind === 'copper' ? '#9fd3ff' : '#ffd27f'
       ctx.fillText(label, x + 3, 2)
     })
