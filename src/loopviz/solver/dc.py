@@ -185,6 +185,9 @@ class LoopSolution:
     vias: list[ViaResult]
     total_copper_r_mohm: float
     warnings: list[str]
+    node_v: list[float] = field(default_factory=list)  # current-weighted potential of each loop node, V
+    # per node, per branch: (terminal pads, current leaving that terminal into the copper, A)
+    node_terms: list[list[tuple[list, float]]] = field(default_factory=list)
 
     @property
     def assumptions(self) -> list[dict]:
@@ -300,7 +303,13 @@ def solve_loop(board: Board, loop: LoopDefinition, settings: SolverSettings | No
     warnings = list(net.warnings)
     if sol.stats.residual > 1e-6:
         warnings.append(f"solver residual {sol.stats.residual:.1e} of the loop current is high")
-    return LoopSolution(loop, s, net, sol, results, vias, total_r, warnings)
+    pads_of = {t.key: t.pads for t in terms}
+    node_terms = [
+        [(pads_of[_term_key(i, bi)], float(out[T[_term_key(i, bi)]])) for bi in range(len(loop.nodes[i].branches))]
+        for i in range(n)
+    ]
+    return LoopSolution(loop, s, net, sol, results, vias, total_r, warnings,
+                        [node_potential(i) for i in range(n)], node_terms)
 
 
 def _diagnose_open(board, loop, segs, net, merges, extra) -> str:
