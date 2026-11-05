@@ -218,3 +218,81 @@ canvas.pick {
     max-height: 45%;
   }
 }
+input.num {
+  width: 56px;
+  padding: 2px 4px;
+}
+select.narrow {
+  flex: 0 1 auto;
+}
+button.primary {
+  background: #0d4f8a;
+  border-color: #2b7fd0;
+}
+.jmax {
+  margin-left: auto;
+  color: #fbb040;
+}
+.kv,
+.segs {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.kv td,
+.segs td,
+.segs th {
+  padding: 3px 4px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  text-align: left;
+}
+.kv td:last-child,
+.segs td:last-child {
+  text-align: right;
+  white-space: nowrap;
+}
+.segs th {
+  color: var(--muted);
+  font-weight: normal;
+}
+.segs tr.copper b {
+  color: #9fd3ff;
+}
+details summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  margin: 4px 0;
+}
+.assumptions {
+  margin: 0;
+  font-size: 11px;
+}
+.assumptions dt {
+  color: var(--warn);
+  margin-top: 6px;
+}
+.assumptions dd {
+  margin: 2px 0 0 0;
+  color: var(--text);
+}
+.colorbar {
+  position: absolute;
+  right: 10px;
+  bottom: 34px;
+  width: 300px;
+  padding: 6px 8px;
+  background: rgba(11, 14, 17, 0.88);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.colorbar .bar {
+  height: 10px;
+  border-radius: 2px;
+  margin: 4px 0 2px;
+}
+.colorbar .ticks {
+  display: flex;
+  justify-content: space-between;
+}

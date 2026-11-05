@@ -87,3 +87,37 @@ export interface LoopValidation {
   segments: SegmentJ[]
   error?: string
 }
+
+export interface SolveLayerJ {
+  name: string
+  png: string | null // 8-bit codes: 0 none, 1 pad/via, 2..255 log|J|
+  max_j_a_mm2: number
+  has_current: boolean
+  arrows: number[] // flat [x, y, ux, uy, |J| A/mm², ...]
+}
+
+export interface SolveResult {
+  mode: 'dc'
+  loop: { name: string; pads: string }
+  settings: Record<string, unknown>
+  assumptions: { name: string; text: string }[]
+  warnings: string[]
+  stats: { method: string; unknowns: number; seconds: number; residual: number; cell_mm: number }
+  current_a: number
+  total_copper_r_mohm: number
+  copper_loss_mw: number
+  segments: {
+    index: number
+    kind: 'copper' | 'component'
+    net: string | null
+    refs: string[]
+    label: string
+    r_mohm: number | null
+    is_source: boolean
+    branches: { ref: string; current_a: number; share: number }[]
+  }[]
+  vias: { label: string; kind: string; x: number; y: number; net: string; current_a: number; share: number }[]
+  grid: { x0: number; y0: number; h: number; nx: number; ny: number }
+  scale: { j_lo: number; j_hi: number; decades: number; unit: string }
+  layers: SolveLayerJ[]
+}

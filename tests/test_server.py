@@ -27,3 +27,19 @@ def test_upload(synth_dir):
     r = client.post("/api/boards?filename=l_strip.kicad_pcb", content=data)
     assert r.json() == {"id": "a"}
     assert client.post("/api/boards?filename=x.kicad_pcb", content=b"(nope").status_code == 400
+
+
+def test_solve_endpoint(synth_dir):
+    client = TestClient(create_app([synth_dir / "buck_good.kicad_pcb"]))
+    r = client.post("/api/boards/a/solve", json={"pads": BUCK_LOOPS["hot"], "settings": {"cell_mm": 0.1}})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["mode"] == "dc" and d["total_copper_r_mohm"] > 0
+    assert [L["name"] for L in d["layers"]] == ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
+    assert d["layers"][0]["png"] and d["layers"][0]["has_current"]
+    assert len(d["layers"][0]["arrows"]) % 5 == 0
+    assert any(a["name"] == "Return currents" for a in d["assumptions"])
+    caps = next(s for s in d["segments"] if s["refs"] == ["C1", "C2"])
+    assert abs(sum(b["share"] for b in caps["branches"]) - 1) < 1e-9
+    bad = client.post("/api/boards/a/solve", json={"pads": "Q1.D Q2.S"})
+    assert bad.status_code == 422

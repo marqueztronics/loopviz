@@ -2,7 +2,8 @@
 // and the loop-pick overlay. Geometry is kept in board millimetres (KiCad frame, y down)
 // inside cached Path2D objects; only the view transform changes while navigating.
 
-import type { BoardJ, PadJ, Rings } from './types'
+import { codeToJ, ramp, type DecodedLayer } from './heatmap'
+import type { BoardJ, PadJ, Rings, SolveResult } from './types'
 
 const LAYER_COLORS: Record<string, string> = {
   'F.Cu': '#c83434',
@@ -70,6 +71,9 @@ export class BoardView {
   active = 'F.Cu'
   highlightNet: string | null = null
   loop: LoopOverlay = { nodes: [] }
+  heat: { result: SolveResult; layers: Map<string, DecodedLayer> } | null = null
+  showHeat = true
+  showArrows = true
 
   onHover: (mm: [number, number], hit: Hit | null) => void = () => {}
   onClick: (mm: [number, number], hit: Hit | null, ev: MouseEvent) => void = () => {}
@@ -193,7 +197,8 @@ export class BoardView {
     for (const l of order) {
       const lp = this.layerPaths.get(l)!
       const color = layerColor(l, b.layers.indexOf(l))
-      const base = l === this.active ? 0.85 : 0.45
+      const heatOn = this.heatVisible()
+      const base = heatOn ? (l === this.active ? 0.28 : 0.1) : l === this.active ? 0.85 : 0.45
       const alphaFor = (net: string) => (hl === null ? base : net === hl ? 1 : base * 0.18)
       ctx.fillStyle = color
       ctx.strokeStyle = color
@@ -240,6 +245,7 @@ export class BoardView {
     ctx.lineWidth = 1.2 / this.scale
     ctx.stroke(this.edgePath)
 
+    if (this.heatVisible()) this.drawHeat(ctx)
     this.drawLoop(ctx)
   }
 
@@ -276,7 +282,8 @@ export class BoardView {
           // all pads sharing this id (e.g. multiple "S" pins)
           for (const [key, p] of this.padPaths) if (key.startsWith(id + '@')) ctx.stroke(p)
         }
-    // path preview
+    // pick-order preview (straight lines between picked pads; NOT the current path)
+    if (this.heatVisible()) ctx.globalAlpha = 0.25
     ctx.setLineDash([6 * px, 4 * px])
     ctx.strokeStyle = 'rgba(0,255,208,0.8)'
     ctx.lineWidth = 1.5 * px
@@ -285,6 +292,7 @@ export class BoardView {
     if (centers.length > 2) ctx.closePath()
     ctx.stroke()
     ctx.setLineDash([])
+    ctx.globalAlpha = 1
     // numbered markers
     const r = 9 * px
     ctx.font = `${11 * px}px system-ui, sans-serif`
@@ -298,6 +306,90 @@ export class BoardView {
       ctx.fillStyle = '#002820'
       ctx.fillText(String(i + 1), x, y - 1.6 * r)
     })
+  }
+
+  heatVisible(): boolean {
+    return !!this.heat && this.showHeat
+  }
+
+  private drawHeat(ctx: CanvasRenderingContext2D) {
+    const h = this.heat!
+    const g = h.result.grid
+    const L = h.layers.get(this.active)
+    const px = 1 / this.scale
+    if (L) {
+      ctx.imageSmoothingEnabled = false
+      ctx.globalAlpha = 1
+      ctx.drawImage(L.canvas, g.x0, g.y0, g.nx * g.h, g.ny * g.h)
+      if (this.showArrows && L.arrows.length) {
+        const a = L.arrows
+        // arrow spacing in mm from the first two distinct x positions
+        let spacing = 0
+        for (let i = 5; i < a.length && !spacing; i += 5) if (a[i] !== a[0]) spacing = Math.abs(a[i] - a[0])
+        spacing = spacing || 1
+        const stride = Math.max(1, Math.ceil(14 / (spacing * this.scale))) // keep >= 14 px apart
+        const lo = Math.log10(h.result.scale.j_lo)
+        const len = spacing * stride * 0.7
+        ctx.lineWidth = 1.3 * px
+        for (let i = 0; i < a.length; i += 5) {
+          const x = a[i]
+          const y = a[i + 1]
+          const kx = Math.round((x - g.x0) / spacing)
+          const ky = Math.round((y - g.y0) / spacing)
+          if (kx % stride || ky % stride) continue
+          const t = (Math.log10(Math.max(a[i + 4], 1e-30)) - lo) / h.result.scale.decades
+          if (t < 0.5) continue // hide arrows below 1 % of the peak density (4-decade scale)
+          ctx.globalAlpha = Math.min(1, 0.25 + t)
+          ctx.strokeStyle = '#ffffff'
+          const ux = a[i + 2]
+          const uy = a[i + 3]
+          const x0 = x - (ux * len) / 2
+          const y0 = y - (uy * len) / 2
+          const x1 = x + (ux * len) / 2
+          const y1 = y + (uy * len) / 2
+          const hl = Math.min(len * 0.35, 6 * px)
+          ctx.beginPath()
+          ctx.moveTo(x0, y0)
+          ctx.lineTo(x1, y1)
+          ctx.moveTo(x1 - hl * (ux - 0.5 * uy), y1 - hl * (uy + 0.5 * ux))
+          ctx.lineTo(x1, y1)
+          ctx.lineTo(x1 - hl * (ux + 0.5 * uy), y1 - hl * (uy - 0.5 * ux))
+          ctx.stroke()
+        }
+      }
+    }
+    // vias carrying loop current, coloured by share, labelled when zoomed in
+    ctx.globalAlpha = 1
+    ctx.font = `${10 * px}px system-ui, sans-serif`
+    ctx.textAlign = 'left'
+    ctx.textBaseline = 'middle'
+    for (const v of h.result.vias) {
+      if (v.share < 0.005) continue
+      const [r, gg, b] = ramp(0.35 + 0.65 * Math.min(1, v.share))
+      ctx.strokeStyle = `rgb(${r},${gg},${b})`
+      ctx.lineWidth = 2.5 * px
+      ctx.beginPath()
+      ctx.arc(v.x, v.y, 0.45 + 6 * px, 0, Math.PI * 2)
+      ctx.stroke()
+      if (this.scale > 12 && v.share >= 0.02) {
+        ctx.fillStyle = '#ffffff'
+        ctx.fillText(`${(v.share * 100).toFixed(0)}%`, v.x + 0.45 + 9 * px, v.y)
+      }
+    }
+  }
+
+  /** |J| (A/mm²) at a board position on the active layer, or null outside loop copper. */
+  heatAt(x: number, y: number): { j: number; terminal: boolean } | null {
+    if (!this.heat) return null
+    const L = this.heat.layers.get(this.active)
+    if (!L) return null
+    const g = this.heat.result.grid
+    const c = Math.floor((x - g.x0) / g.h)
+    const r = Math.floor((y - g.y0) / g.h)
+    if (c < 0 || r < 0 || c >= g.nx || r >= g.ny) return null
+    const code = L.codes[r * g.nx + c]
+    if (code === 0) return null
+    return { j: codeToJ(code, this.heat.result.scale), terminal: code === 1 }
   }
 
   // ---- hit testing --------------------------------------------------------------------

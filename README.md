@@ -8,8 +8,10 @@ inductance.
 > **Every number is an estimate.** loopviz is a layout-comparison aid, not a field solver.
 > Assumptions are listed in the UI and in every report.
 
-Status: **milestone 1** — KiCad loader, board viewer (layers, nets), pad picking and loop
-validation, synthetic test boards. The solver arrives in milestone 2.
+Status: **milestone 2** — KiCad loader, board viewer (layers, nets), pad picking and loop
+validation, synthetic test boards, and a DC current-spreading solver (heatmaps, current
+direction, via current shares, per-segment resistance, parallel-branch current split).
+Loop area and inductance arrive in milestone 3.
 
 ## Quick start
 
@@ -26,6 +28,11 @@ loopviz serve examples/boards/buck_good.kicad_pcb examples/boards/buck_bad.kicad
 In the UI: click copper to highlight a net, toggle layers, then **Pick pads** and click
 the pads of the loop in order. `shift+click` adds a pad to the same terminal,
 `ctrl/alt+click` adds a parallel component branch (e.g. several input caps).
+
+Then press **Solve DC**: the heatmap shows |J| on the active layer (click a layer name to
+switch), arrows show the current direction, and vias carrying loop current are ringed with
+their share. The results panel lists per-segment DC resistance, how parallel components
+split the current, via currents, and every assumption behind the numbers.
 
 Loop text syntax (also used by the CLI):
 

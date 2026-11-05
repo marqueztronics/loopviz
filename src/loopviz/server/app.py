@@ -11,10 +11,13 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from loopviz.assumptions import SolverSettings
 from loopviz.io.base import load_board
 from loopviz.model.board import Board
 from loopviz.model.loop import LoopDefinition
+from loopviz.server.results import solution_to_json
 from loopviz.server.serialize import board_to_json
+from loopviz.solver.dc import LoopError, solve_loop
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -22,6 +25,13 @@ STATIC_DIR = Path(__file__).parent / "static"
 class LoopRequest(BaseModel):
     pads: str
     name: str = "loop"
+
+
+class SolveRequest(BaseModel):
+    pads: str
+    name: str = "loop"
+    components: dict[str, dict] = {}
+    settings: dict = {}
 
 
 def create_app(initial_boards: list[str | Path] | None = None) -> FastAPI:
@@ -84,6 +94,17 @@ def create_app(initial_boards: list[str | Path] | None = None) -> FastAPI:
                 for s in segs
             ],
         }
+
+    @app.post("/api/boards/{bid}/solve")
+    def solve(bid: str, req: SolveRequest) -> dict:
+        """DC current-spreading solve of a loop (synchronous; a few seconds on typical boards)."""
+        board = _get(bid)
+        try:
+            loop = LoopDefinition.from_json({"name": req.name, "pads": req.pads, "components": req.components})
+            res = solve_loop(board, loop, SolverSettings.from_json(req.settings))
+        except (LoopError, ValueError) as e:
+            raise HTTPException(422, str(e)) from e
+        return solution_to_json(res)
 
     if (STATIC_DIR / "index.html").exists():
         app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")
