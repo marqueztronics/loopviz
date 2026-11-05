@@ -23,6 +23,9 @@ class SolverSettings:
     current_a: float = 1.0  # loop current; DC results are linear in it
     source_ref: str | None = None  # component that drives the loop (default: first single-branch component)
     direct_max_unknowns: int = 250_000  # above this, use AMG-preconditioned CG instead of a direct solve
+    # Copper is clipped to the loop pads' bounding box grown by this margin (0 = whole board).
+    # Large planes otherwise force a coarse grid; current far from the loop carries little of it.
+    window_margin_mm: float = 10.0
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -61,6 +64,10 @@ def describe(s: SolverSettings, cell_mm: float | None = None) -> list[dict]:
         ("Discretisation", f"uniform raster, cell {cell_mm if cell_mm else s.cell_mm or 'auto'} mm, copper fill "
                            f"fraction from {s.supersample}×{s.supersample} sub-samples per cell; narrow tracks "
                            "need ≥3 cells across for accurate resistance."),
+        ("Solve window", (f"copper clipped to the loop pads' bounding box + {s.window_margin_mm:g} mm; current "
+                          "that would spread further through planes is forced to stay inside, which slightly "
+                          "raises plane resistance (check by increasing the margin)")
+                         if s.window_margin_mm > 0 else "whole board"),
         ("Loop current", f"{s.current_a:g} A (all DC results scale linearly)."),
     ]
     return [{"name": n, "text": t} for n, t in out]

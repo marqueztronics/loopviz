@@ -43,6 +43,19 @@ class Grid:
     def cell_of(self, x: float, y: float) -> tuple[int, int]:
         return int(math.floor((y - self.y0) / self.h)), int(math.floor((x - self.x0) / self.h))
 
+    def window(self, bounds: tuple[float, float, float, float]) -> tuple[Grid, slice, slice] | None:
+        """Cell-aligned sub-grid covering ``bounds`` (clipped to this grid), with the row/column
+        slices that place it in the full grid. None if it does not overlap."""
+        x0, y0, x1, y1 = bounds
+        c0 = max(int(math.floor((x0 - self.x0) / self.h)), 0)
+        r0 = max(int(math.floor((y0 - self.y0) / self.h)), 0)
+        c1 = min(int(math.ceil((x1 - self.x0) / self.h)), self.nx)
+        r1 = min(int(math.ceil((y1 - self.y0) / self.h)), self.ny)
+        if c1 <= c0 or r1 <= r0:
+            return None
+        sub = Grid(self.x0 + c0 * self.h, self.y0 + r0 * self.h, self.h, c1 - c0, r1 - r0)
+        return sub, slice(r0, r1), slice(c0, c1)
+
 
 def _rings(g: BaseGeometry) -> list[np.ndarray]:
     if isinstance(g, Polygon):

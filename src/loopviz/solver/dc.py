@@ -108,7 +108,15 @@ def solve_network(
 
     # scale for conditioning: conductances are ~1e3 S
     scale = 1.0 / max(np.median(gk), 1e-30)
-    Gs = G * scale
+    Gs = (G * scale).tocsr()
+    # pyamg's kernels assume canonical CSR (summed duplicates, sorted indices); without this the
+    # AMG hierarchy can be silently wrong and CG stalls at a large residual
+    Gs.sum_duplicates()
+    Gs.sort_indices()
+
+    def residual(x: np.ndarray) -> float:
+        return float(np.abs(G @ x - rhs).max() / max(total_inj, 1e-30))
+
     if n <= direct_max:
         x = spsolve(Gs.tocsc(), rhs * scale)
         method = "direct (SuperLU)"
@@ -118,7 +126,10 @@ def solve_network(
         ml = pyamg.smoothed_aggregation_solver(Gs, symmetry="symmetric", max_coarse=500)
         x = ml.solve(rhs * scale, tol=1e-11, accel="cg", maxiter=400)
         method = "AMG-preconditioned CG (pyamg)"
-    resid = float(np.abs(G @ x - rhs).max() / max(total_inj, 1e-30))
+        if residual(x) > 1e-8:  # did not converge: fall back to the (slower, memory-hungry) direct solve
+            x = spsolve(Gs.tocsc(), rhs * scale)
+            method = "direct (SuperLU), after AMG did not converge"
+    resid = residual(x)
 
     vrep = np.full(m, np.nan)
     vrep[gnd] = 0.0
@@ -208,7 +219,13 @@ def solve_loop(board: Board, loop: LoopDefinition, settings: SolverSettings | No
     for i, node in enumerate(loop.nodes):
         for bi, t in enumerate(node.branches):
             terms.append(TerminalSpec(_term_key(i, bi), loop.resolve_terminal(board, t)))
-    net = build_network(board, nets, terms, s)
+    window = None
+    if s.window_margin_mm > 0:
+        xs = [p.x for t in terms for p in t.pads]
+        ys = [p.y for t in terms for p in t.pads]
+        m = s.window_margin_mm
+        window = (min(xs) - m, min(ys) - m, max(xs) + m, max(ys) + m)
+    net = build_network(board, nets, terms, s, window)
     T = net.terminals
     n = len(loop.nodes)
     src = _pick_source(segs, loop, s)
@@ -236,7 +253,14 @@ def solve_loop(board: Board, loop: LoopDefinition, settings: SolverSettings | No
         sol, comp = solve_network(net, {to_t[0]: I, from_t[0]: -I}, ground=from_t[0], merges=merges,
                                   extra=extra, direct_max=s.direct_max_unknowns)
     except LoopError:
-        raise LoopError(_diagnose_open(board, loop, segs, net, merges, extra)) from None
+        if window is None:
+            raise LoopError(_diagnose_open(board, loop, segs, net, merges, extra)) from None
+        # the copper path leaves the window: redo on the whole board
+        s2 = SolverSettings.from_json({**s.to_json(), "window_margin_mm": 0.0})
+        out = solve_loop(board, loop, s2)
+        out.warnings.insert(0, f"the loop's copper path leaves the {s.window_margin_mm:g} mm solve window; "
+                               "solved on the whole board instead (coarser grid)")
+        return out
 
     # current leaving each terminal into the copper (excluding component links)
     out = np.zeros(net.n_nodes)

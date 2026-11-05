@@ -51,9 +51,11 @@ def layer_fields(net: Network, sol: NetworkSolution) -> list[LayerField]:
 
 
 def line_current(f: LayerField, net: Network, x: float, y_from: float, y_to: float) -> float:
-    """Total x-directed current crossing the vertical line x between y_from and y_to (A)."""
+    """Total x-directed current crossing the vertical line x between y_from and y_to (A).
+
+    Rows are selected by cell centre in [y_from, y_to), so adjacent ranges never count a row twice."""
     g = net.grid
     c = int(np.floor((x - g.x0) / g.h))
-    r0 = int(np.floor((y_from - g.y0) / g.h))
-    r1 = int(np.ceil((y_to - g.y0) / g.h))
+    r0 = int(np.ceil((y_from - g.y0) / g.h - 0.5))
+    r1 = int(np.ceil((y_to - g.y0) / g.h - 0.5))
     return float(f.kx[max(r0, 0):min(r1, g.ny), c].sum() * g.h)

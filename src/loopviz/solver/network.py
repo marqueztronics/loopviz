@@ -25,6 +25,7 @@ import math
 from dataclasses import dataclass, field
 
 import numpy as np
+from shapely.geometry import box
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
@@ -127,8 +128,10 @@ def choose_cell(total_area_mm2: float, s: SolverSettings) -> float:
 
 
 def build_network(
-    board: Board, nets: set[str], terminals: list[TerminalSpec], settings: SolverSettings
+    board: Board, nets: set[str], terminals: list[TerminalSpec], settings: SolverSettings,
+    window: tuple[float, float, float, float] | None = None,
 ) -> Network:
+    """``window`` (x0, y0, x1, y1, mm) clips all copper to that box; None = whole board."""
     warnings: list[str] = []
     st = board.stackup
     net_list = sorted(nets)
@@ -136,9 +139,12 @@ def build_network(
 
     # ---- geometry per (layer, net) ---------------------------------------------------------
     copper: dict[tuple[str, str], BaseGeometry] = {}
+    clip = box(*window) if window else None
     for layer in layer_names:
         for n in net_list:
             g = net_copper(board, n, layer)
+            if clip is not None and not g.is_empty:
+                g = g.intersection(clip)
             if not g.is_empty:
                 copper[(layer, n)] = g
     if not copper:
@@ -205,21 +211,24 @@ def build_network(
         if net not in net_list:
             return False
         ni = net_list.index(net)
-        cov = coverage(geom, grid, ss)
-        cov = np.where(L.net == ni, cov, 0.0)
-        np.maximum(L.pcov, cov, out=L.pcov)
-        sel = cov >= 0.5
-        if not sel.any():
+        win = grid.window(geom.bounds)
+        if win is None:
+            return False
+        sub, rs, cs = win  # rasterize only the pad's own neighbourhood, not the whole grid
+        cov = np.where(L.net[rs, cs] == ni, coverage(geom, sub, ss), 0.0)
+        np.maximum(L.pcov[rs, cs], cov, out=L.pcov[rs, cs])
+        local = cov >= 0.5
+        if not local.any():
             # small region: take the cell under its centre
             c = geom.centroid
             r, k = grid.cell_of(c.x, c.y)
             if 0 <= r < grid.ny and 0 <= k < grid.nx and L.net[r, k] == ni:
-                sel = np.zeros_like(sel)
-                sel[r, k] = True
-            else:
-                return False
-        free = sel & (claim[layer] < 0)
-        claim[layer][free] = sid
+                if claim[layer][r, k] < 0:
+                    claim[layer][r, k] = sid
+                return True
+            return False
+        view = claim[layer][rs, cs]
+        view[local & (view < 0)] = sid
         return True
 
     merges: list[tuple[int, int]] = []  # super pairs that are the same conductor
@@ -243,11 +252,12 @@ def build_network(
     vias: list[ViaInfo] = []
     plated: list[tuple[float, float, str, float, list[str], str, str, BaseGeometry]] = []
     for i, v in enumerate(board.vias):
-        if v.net in nets and len(v.layers) >= 2:
+        if v.net in nets and len(v.layers) >= 2 and (clip is None or clip.contains(v.geom.centroid)):
             plated.append((v.x, v.y, v.net, v.drill, v.layers, "via", f"via{i}", v.geom))
     for p in board.pads():
         if (p.net in nets and p.kind == "thru_hole" and p.drill and len(p.layers) >= 2
-                and (p.id, round(p.x, 4), round(p.y, 4)) not in pad_owner):
+                and (p.id, round(p.x, 4), round(p.y, 4)) not in pad_owner
+                and (clip is None or clip.contains(p.geom.centroid))):
             plated.append((p.x, p.y, p.net, p.drill, p.layers, "pth", p.id, p.geom))
 
     for x, y, net, drill, vlayers, kind, label, shape in plated:
@@ -317,15 +327,25 @@ def build_network(
 
     # ---- barrels ------------------------------------------------------------------------------------
     t_p = settings.plating_um * 1e-3
-    for v in vias:
+    ba: list[int] = []
+    bb: list[int] = []
+    bg: list[float] = []
+    owner: list[int] = []
+    for vi, v in enumerate(vias):
         r = v.drill / 2
         area_mm2 = math.pi * (r**2 - max(r - t_p, 0.0) ** 2)
         for (la, na), (lb, nb) in zip(v.layer_nodes, v.layer_nodes[1:], strict=False):
             if na == nb:
                 continue
             dz = abs(st.layer(la).z_mm - st.layer(lb).z_mm)
-            g = sigma * (area_mm2 * 1e-6) / (dz * 1e-3)
-            v.barrel_links += list(net.add_links([na], [nb], [g], BARREL))
+            ba.append(na)
+            bb.append(nb)
+            bg.append(sigma * (area_mm2 * 1e-6) / (dz * 1e-3))
+            owner.append(vi)
+    if ba:  # one concatenation for all barrels (per-via appends are quadratic on big boards)
+        ids = net.add_links(ba, bb, bg, BARREL)
+        for vi, li in zip(owner, ids, strict=True):
+            vias[vi].barrel_links.append(int(li))
 
     # ---- merges of supers that are one conductor (shared pads) ---------------------------------
     for sa_, sb_ in merges:

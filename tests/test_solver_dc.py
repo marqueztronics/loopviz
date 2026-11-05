@@ -143,3 +143,25 @@ def test_open_copper_is_reported(boards, tmp_path):
 def test_invalid_loop_is_rejected(boards):
     with pytest.raises(LoopError):
         solve_loop(boards["buck_good"], LoopDefinition.parse("Q1.D Q2.S"))
+
+
+def test_solve_window_matches_whole_board(boards):
+    lp = LoopDefinition.parse("J1.1 R1.1 R1.2 J1.2")
+    whole = solve_loop(boards["plane_slot"], lp, SolverSettings(window_margin_mm=0))
+    win = solve_loop(boards["plane_slot"], lp, SolverSettings(window_margin_mm=10))
+    assert win.solution.stats.residual < 1e-8 and whole.solution.stats.residual < 1e-8
+    # clipping the plane can only remove spreading room: slightly higher, never lower
+    assert whole.total_copper_r_mohm <= win.total_copper_r_mohm < 1.03 * whole.total_copper_r_mohm
+
+
+def test_window_falls_back_when_path_leaves_it(tmp_path):
+    b = BoardBuilder(**TWO_LAYER, outline=(95, 85, 135, 110), title="detour")
+    b.footprint("J1", "SRC", 100, 100, [PadSpec("1", 0, 0, 2, 2, "SIG"), PadSpec("2", 0, 4, 2, 2, "GND")])
+    b.footprint("R1", "LOAD", 130, 100, [PadSpec("1", 0, 0, 2, 2, "SIG"), PadSpec("2", 0, 4, 2, 2, "GND")])
+    # SIG detours 12 mm above the pads, outside a 5 mm window
+    b.track([(100, 100), (100, 88), (130, 88), (130, 100)], 0.5, "F.Cu", "SIG")
+    b.track([(100, 104), (130, 104)], 0.5, "F.Cu", "GND")
+    res = solve_loop(_load(b, tmp_path), LoopDefinition.parse("J1.1 R1.1 R1.2 J1.2"),
+                     SolverSettings(window_margin_mm=5))
+    assert any("leaves the 5 mm solve window" in w for w in res.warnings)
+    assert res.settings.window_margin_mm == 0
