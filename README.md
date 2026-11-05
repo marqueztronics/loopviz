@@ -8,12 +8,12 @@ inductance.
 > **Every number is an estimate.** loopviz is a layout-comparison aid, not a field solver.
 > Assumptions are listed in the UI and in every report.
 
-Status: **milestone 3** — KiCad loader, board viewer (layers, nets), pad picking and loop
+Status: **milestone 4** — KiCad loader, board viewer (layers, nets), pad picking and loop
 validation, synthetic test boards, a DC current-spreading solver (heatmaps, current
 direction, via current shares, per-segment resistance, parallel-branch current split), the
 loop's current-centroid path with top-view and vertical area, an estimated loop inductance,
-a cross-section view, and `loopviz analyze` for JSON + PNG reports.
-On/off-state loops and variant comparison arrive in milestone 4.
+a cross-section view, buck on/off-state loops with the **hot loop** as their difference,
+variant comparison (UI and `loopviz compare`), and `loopviz analyze` for JSON + PNG reports.
 
 ## Quick start
 
@@ -42,6 +42,31 @@ board is a **cross-section** along that path (which layer carries the current wh
 results panel leads with the loop inductance and area estimates and splits the inductance
 per segment, so you can see which part of the loop to shorten.
 
+### Switching converters: on-state, off-state, hot loop
+
+Choose **Switching: on / off** and enter two loops, each in the direction its current flows.
+For a buck:
+
+```
+on:   C1.1|C2.1 Q1.D Q1.S L1.2 L1.1 C3.1 C3.2 C1.2|C2.2     # CIN+ → HS FET → L → COUT → CIN−
+off:  Q2.S Q2.D L1.2 L1.1 C3.1 C3.2                        # GND → LS FET (or diode) → L → COUT
+```
+
+Both are solved on one network. The **hot loop** — the current that switches on and off — is
+on − off: the inductor and output-cap current, common to both states, cancels. Its field is
+the exact difference of the two DC solutions, and its inductance is
+L_hot = L_on + L_off − 2·M(on, off). The view buttons show on (blue), off (green) and hot
+(heat colours) on one colour scale; the headline panel lists which parts carry switched
+current and which cancel.
+
+### Comparing layout variants
+
+**Pin current result** keeps a result's headline numbers (L, areas, R; on/off L for switching).
+Change the layout, open another board or revision, solve again: the compare table shows the
+pinned variants next to the current result, with the change relative to the first column.
+Pick a pinned variant for **side by side** to see its board next to the current one — on the
+current view's colour scale, with zoom and pan linked.
+
 Loop text syntax (also used by the CLI):
 
 ```
@@ -65,6 +90,20 @@ inductance, current split, vias, loop path, assumptions, warnings) plus per-laye
 with the loop path and a cross-section PNG. Options: `--current`, `--cell`, `--window`,
 `--no-png`.
 
+Switching analysis and comparison of variants:
+
+```bash
+loopviz analyze good.kicad_pcb --on "C1.1|C2.1 Q1.D Q1.S L1.2 L1.1 C3.1 C3.2 C1.2|C2.2"     --off "Q2.S Q2.D L1.2 L1.1 C3.1 C3.2" --name good -o cmp/
+loopviz analyze bad.kicad_pcb  --on "..." --off "..." --name bad -o cmp/
+loopviz compare cmp/good.json cmp/bad.json --md cmp/compare.md
+```
+
+A switching report has the same headline summary keys as a single-loop one (for the hot
+loop), plus the on/off inductances and their mutual inductance; it writes hot-loop heatmaps
+showing both paths and an on and an off cross-section. `--loop` also accepts an on/off loop
+file saved from the UI. `compare` prints each report's headline numbers with the change
+relative to the first.
+
 ## How the estimates are made (short version)
 
 * **DC solve:** each copper layer of the loop's nets is rasterized onto a grid and solved as a
@@ -76,7 +115,10 @@ with the loop path and a cross-section PNG. Options: `--current`, `--cell`, `--w
   from how widely the current spreads (reduced-kernel Neumann integral; checked against the
   circle and rectangle formulas). DC return current spreads wider than at switching
   frequencies, so for plane returns the path, area and L are **pessimistic** — use them to
-  compare layouts. A FastHenry backend for frequency-dependent results is planned.
+  compare layouts.
+* **Hot loop:** the solver is linear and both states are solved on the same copper, so the
+  hot-loop current is exactly on − off. Its inductance uses both paths with weights +1 and −1,
+  so the mutual inductance between the two states is included. A FastHenry backend for frequency-dependent results is planned.
 
 ## Development
 
