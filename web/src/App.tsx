@@ -6,6 +6,8 @@ import { fmtJ } from './format'
 import { addPad, loopFromText, loopToText, type LoopNodes } from './loop'
 import { CrossSection } from './CrossSection'
 import { Results, SwitchingSummary } from './Results'
+import { ComparePane, ComparePanel } from './ComparePanel'
+import { headlineOf, type Pin } from './compare'
 import type { BoardJ, LoopValidation, SolveResult, SwitchingResult, ViewKey } from './types'
 
 type Mode = 'inspect' | 'pick'
@@ -74,6 +76,11 @@ export default function App() {
   const [pathHover, setPathHover] = useState<number | null>(null)
   const [currentA, setCurrentA] = useState('1')
   const [cellMm, setCellMm] = useState('')
+  const [pins, setPins] = useState<Pin[]>([])
+  const pinSeq = useRef(1)
+  const [sideBySide, setSideBySide] = useState<number | null>(null)
+  const [linked, setLinked] = useState(true)
+  const sidePin = pins.find((x) => x.id === sideBySide) ?? null
 
   // ---- board loading ------------------------------------------------------------------
   const refreshBoards = () =>
@@ -253,6 +260,20 @@ export default function App() {
   const stale = sw
     ? sw.on.loop.pads !== loopToText(loops.on) || sw.off.loop.pads !== loopToText(loops.off)
     : !!result && result.loop.pads !== loopToText(loops.single)
+
+  const headline = headlineOf(result, sw)
+  const variantLabel = () => {
+    const stem = (board?.source ?? 'board').replace(/^.*[\\/]/, '').replace(/\.kicad_pcb$/, '')
+    return `${stem}:${loopName || (sw ? 'switching' : 'loop')}`
+  }
+  const pinCurrent = () => {
+    if (!board || !headline || !shown) return
+    const id = pinSeq.current++
+    const taken = new Set(pins.map((x) => x.label))
+    let label = variantLabel()
+    for (let k = 2; taken.has(label); k++) label = `${variantLabel()} #${k}`
+    setPins([...pins, { id, label, boardId: board.id, headline, result: shown, paths, palette }])
+  }
 
   const hoverJ = hover && viewRef.current ? viewRef.current.heatAt(hover.mm[0], hover.mm[1]) : null
 
@@ -485,6 +506,19 @@ export default function App() {
           </section>
         )}
 
+        {board && (
+          <ComparePanel
+            pins={pins}
+            current={headline && !stale ? { label: variantLabel(), headline } : null}
+            onPin={pinCurrent}
+            onRemove={(id) => {
+              setPins(pins.filter((x) => x.id !== id))
+              if (sideBySide === id) setSideBySide(null)
+            }}
+            sideBySide={sideBySide}
+            setSideBySide={setSideBySide}
+          />
+        )}
         {sw && <SwitchingSummary sw={sw} view={view} setView={setView} />}
         {shown && (
           <Results
@@ -503,8 +537,23 @@ export default function App() {
         )}
       </aside>
 
-      <main className={'main' + (shown?.geometry && showXsec ? ' with-xsec' : '')}>
+      <main className={'main' + (shown?.geometry && showXsec ? ' with-xsec' : '') + (sidePin ? ' split' : '')}>
         <canvas ref={canvasRef} className={mode === 'pick' ? 'pick' : ''} />
+        {sidePin && (
+          <ComparePane
+            pin={sidePin}
+            visible={visible}
+            active={active}
+            showHeat={showHeat}
+            showArrows={showArrows}
+            showPath={showPath}
+            scaleMode={scaleMode}
+            scale={shown?.scale ?? null}
+            main={viewRef.current}
+            linked={linked}
+            setLinked={setLinked}
+          />
+        )}
         {shown?.geometry && showXsec && (
           <CrossSection result={shown} boardLayers={board?.layers ?? []} hover={pathHover} setHover={setPathHover} />
         )}

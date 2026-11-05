@@ -355,3 +355,66 @@ details summary {
   border-radius: 50%;
   margin-right: 4px;
 }
+
+/* variant comparison */
+.cmp-wrap {
+  overflow-x: auto;
+}
+.cmp th {
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cmp td {
+  vertical-align: top;
+}
+.cmp .x {
+  margin-left: 4px;
+  color: var(--muted, #8a96a3);
+  cursor: pointer;
+}
+.better {
+  color: #6fdc8c;
+}
+.worse {
+  color: #ff7a6b;
+}
+select.narrow {
+  flex: 1;
+  min-width: 0;
+}
+.main.split > canvas:first-child {
+  width: 50%;
+}
+.compare-pane {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 50%;
+  height: calc(100% - 24px);
+  border-left: 2px solid var(--line);
+  display: flex;
+  flex-direction: column;
+}
+.main.with-xsec .compare-pane {
+  height: calc(100% - 190px);
+}
+.compare-pane canvas {
+  flex: 1;
+  min-height: 0;
+}
+.compare-label {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  padding: 4px 8px;
+  background: rgba(11, 14, 17, 0.88);
+}
+.compare-label button {
+  margin-left: auto;
+}
+.main.split .toolbar,
+.main.split .colorbar {
+  right: calc(50% + 10px);
+}

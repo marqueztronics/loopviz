@@ -57,10 +57,14 @@ export function codeToJ(code: number, s: SolveResult['scale']): number {
   return Math.pow(10, lo + ((code - 2) / 253) * s.decades)
 }
 
-function lut(mode: ScaleMode, s: SolveResult['scale'], palette: Palette): Uint8ClampedArray {
+type Scale = SolveResult['scale']
+
+/** colour table for codes encoded on scale `s`, displayed on scale `disp` (another result's, to compare) */
+function lut(mode: ScaleMode, s: Scale, palette: Palette, disp: Scale = s): Uint8ClampedArray {
   const out = new Uint8ClampedArray(256 * 4)
   for (let c = 2; c < 256; c++) {
-    const t = mode === 'log' ? (c - 2) / 253 : codeToJ(c, s) / s.j_hi
+    const j = codeToJ(c, s)
+    const t = Math.min(1, Math.max(0, mode === 'log' ? Math.log10(j / disp.j_lo) / disp.decades : j / disp.j_hi))
     const [r, g, b] = ramp(t, palette) // log: position in the decades; linear: fraction of max
     out.set([r, g, b, 235], c * 4)
   }
@@ -76,9 +80,12 @@ export interface DecodedLayer {
 }
 
 async function decodePng(b64: string): Promise<{ w: number; h: number; codes: Uint8Array }> {
-  const img = new Image()
-  img.src = 'data:image/png;base64,' + b64
-  await img.decode()
+  // createImageBitmap rather than <img>.decode(): the latter can stall while the page is in the background
+  const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0))
+  const img = await createImageBitmap(new Blob([bytes], { type: 'image/png' }), {
+    premultiplyAlpha: 'none',
+    colorSpaceConversion: 'none',
+  })
   const c = document.createElement('canvas')
   c.width = img.width
   c.height = img.height
@@ -87,6 +94,7 @@ async function decodePng(b64: string): Promise<{ w: number; h: number; codes: Ui
   const d = ctx.getImageData(0, 0, c.width, c.height).data
   const codes = new Uint8Array(c.width * c.height)
   for (let i = 0; i < codes.length; i++) codes[i] = d[i * 4]
+  img.close()
   return { w: c.width, h: c.height, codes }
 }
 
@@ -108,8 +116,9 @@ export function colorize(
   r: SolveResult,
   mode: ScaleMode,
   palette: Palette = 'inferno',
+  display?: Scale,
 ) {
-  const table = lut(mode, r.scale, palette)
+  const table = lut(mode, r.scale, palette, display)
   for (const L of layers.values()) {
     const ctx = L.canvas.getContext('2d')!
     const img = ctx.createImageData(L.canvas.width, L.canvas.height)

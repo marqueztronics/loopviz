@@ -87,6 +87,8 @@ export class BoardView {
 
   onHover: (mm: [number, number], hit: Hit | null) => void = () => {}
   onClick: (mm: [number, number], hit: Hit | null, ev: MouseEvent) => void = () => {}
+  /** called after the user zooms or pans (used to keep a side-by-side view in step) */
+  onViewChange: () => void = () => {}
 
   private canvas: HTMLCanvasElement
 
@@ -150,6 +152,19 @@ export class BoardView {
     this.fit()
   }
 
+  viewState(): { scale: number; ox: number; oy: number; moved: boolean } {
+    return { scale: this.scale, ox: this.ox, oy: this.oy, moved: this.userMoved }
+  }
+
+  setViewState(v: { scale: number; ox: number; oy: number; moved: boolean }) {
+    if (this.scale === v.scale && this.ox === v.ox && this.oy === v.oy) return
+    this.scale = v.scale
+    this.ox = v.ox
+    this.oy = v.oy
+    this.userMoved = v.moved
+    this.requestRender()
+  }
+
   fit() {
     if (!this.board) return
     const [x0, y0, x1, y1] = this.board.bounds
@@ -161,6 +176,7 @@ export class BoardView {
     this.oy = (y0 + y1) / 2 - h / 2 / this.scale
     this.userMoved = false
     this.requestRender()
+    this.onViewChange()
   }
 
   toMM(sx: number, sy: number): [number, number] {
@@ -561,6 +577,7 @@ export class BoardView {
         this.ox = mx - (e.clientX - r.left) / this.scale
         this.oy = my - (e.clientY - r.top) / this.scale
         this.requestRender()
+        this.onViewChange()
       },
       { passive: false },
     )
@@ -584,6 +601,7 @@ export class BoardView {
           this.oy = drag.oy - dy / this.scale
           this.userMoved = true
           this.requestRender()
+          this.onViewChange()
         }
         return
       }
