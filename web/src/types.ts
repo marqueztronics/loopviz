@@ -145,6 +145,27 @@ export interface SwitchingResult {
   warnings: string[]
 }
 
+export interface HFResultJ {
+  kind: 'loop' | 'switching'
+  mode: string
+  freq_hz: number
+  ports: string[]
+  z_ohm: [number, number][][]
+  r_mohm: number
+  l_nh: number // copper only (packages not included)
+  r_dc_model_mohm: number
+  port_l_nh: number[]
+  m_nh: number | null
+  cell_mm: number
+  nhinc: number
+  n_segments: number
+  n_filaments: number
+  seconds: number
+  executable: string
+  warnings: string[]
+  assumptions: { name: string; text: string }[]
+}
+
 export interface SolveResult {
   mode: 'dc'
   loop: { name: string; pads: string }

@@ -11,6 +11,8 @@ METRICS = [
     ("area_top_mm2", "Area, top view", "mm²", "{:.1f}"),
     ("area_vertical_mm2", "Area, vertical", "mm²", "{:.2f}"),
     ("copper_resistance_mohm", "Copper R (on-state if switching)", "mΩ", "{:.3f}"),
+    ("hf_loop_inductance_nh", "FastHenry loop L (hot loop if switching)", "nH", "{:.2f}"),
+    ("hf_resistance_mohm", "FastHenry loop R", "mΩ", "{:.3f}"),
     ("on_loop_inductance_nh", "On-state loop L", "nH", "{:.2f}"),
     ("off_loop_inductance_nh", "Off-state loop L", "nH", "{:.2f}"),
 ]

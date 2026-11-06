@@ -48,6 +48,13 @@ class SwitchingRequest(BaseModel):
     settings: dict = {}
 
 
+class HFRequest(BaseModel):
+    loops: list[LoopSpec]  # [loop] or [on, off]
+    freq_hz: float = 50e6
+    cell_mm: float = 0.5
+    settings: dict = {}
+
+
 def create_app(initial_boards: list[str | Path] | None = None) -> FastAPI:
     app = FastAPI(title="loopviz", version="0.1")
     app.add_middleware(GZipMiddleware, minimum_size=2048)  # board JSON compresses ~5x
@@ -132,6 +139,29 @@ def create_app(initial_boards: list[str | Path] | None = None) -> FastAPI:
         except (LoopError, ValueError) as e:
             raise HTTPException(422, str(e)) from e
         return switching_to_json(sw)
+
+    @app.get("/api/capabilities")
+    def capabilities() -> dict:
+        from loopviz.hf.fasthenry import find_fasthenry
+
+        return {"fasthenry": find_fasthenry()}
+
+    @app.post("/api/boards/{bid}/hf")
+    def solve_hf(bid: str, req: HFRequest) -> dict:
+        """FastHenry impedance of one loop or of an on/off pair (hot loop). Blocks while
+        FastHenry runs (seconds to minutes, depending on the mesh)."""
+        from loopviz.hf.fasthenry import HFSettings, analyze_hf
+
+        board = _get(bid)
+        try:
+            loops = [LoopDefinition.from_json(x.model_dump()) for x in req.loops]
+            if len(loops) not in (1, 2):
+                raise ValueError("give one loop, or the on- and the off-state loop")
+            hs = HFSettings(freq_hz=req.freq_hz, cell_mm=req.cell_mm)
+            r = analyze_hf(board, loops, hs, SolverSettings.from_json(req.settings))
+        except (LoopError, ValueError) as e:
+            raise HTTPException(422, str(e)) from e
+        return r.to_json()
 
     if (STATIC_DIR / "index.html").exists():
         app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

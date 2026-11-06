@@ -47,31 +47,17 @@ def analyze(
     cell: float = typer.Option(None, help="Raster cell size, mm (default: automatic)"),
     window: float = typer.Option(10.0, help="Solve-window margin around the loop pads, mm (0 = whole board)"),
     png: bool = typer.Option(True, "--png/--no-png", help="Write PNG renders"),
+    hf: bool = typer.Option(False, "--hf/--no-hf", help="Also run FastHenry (must be installed) at --freq"),
+    freq: float = typer.Option(50e6, help="FastHenry frequency, Hz"),
+    hf_cell: float = typer.Option(0.5, help="FastHenry model mesh size, mm"),
 ) -> None:
     """Solve a loop (or on/off-state loops and their hot loop) and write a JSON report and PNGs.
     Every number is an estimate."""
     from loopviz.assumptions import SolverSettings
     from loopviz.io.base import load_board
-    from loopviz.model.loop import LoopDefinition
     from loopviz.solver.dc import LoopError
 
-    spec = json.loads(loop_file.read_text(encoding="utf-8")) if loop_file is not None else None
-    given = [x is not None for x in (pads, on or off, spec)]
-    if sum(given) != 1:
-        raise typer.BadParameter("give exactly one of --pads, --on/--off or --loop")
-    if spec is not None and "on" in spec:
-        on_def = LoopDefinition.from_json(spec["on"])
-        off_def = LoopDefinition.from_json(spec["off"])
-        single = None
-    elif spec is not None:
-        single = LoopDefinition.from_json(spec)
-    elif pads is not None:
-        single = LoopDefinition.parse(pads, "loop")
-    else:
-        if not (on and off):
-            raise typer.BadParameter("--on and --off go together")
-        on_def, off_def = LoopDefinition.parse(on, "on"), LoopDefinition.parse(off, "off")
-        single = None
+    single, on_def, off_def, spec = _loops_from_options(pads, on, off, loop_file)
     report_name = name or (spec or {}).get("name") or ("loop" if single else "switching")
     b = load_board(board)
     settings = SolverSettings(current_a=current, cell_mm=cell, window_margin_mm=window)
@@ -83,6 +69,9 @@ def analyze(
             written, report = _analyze_single(b, single, settings, out, stem, png, board)
         else:
             written, report = _analyze_switching(b, on_def, off_def, settings, out, stem, png, board, report_name)
+        if hf:
+            _add_hf(b, [single] if single is not None else [on_def, off_def], settings, freq, hf_cell, report,
+                    out / f"{stem}.json")
     except LoopError as e:
         typer.secho(f"error: {e}", fg="red", err=True)
         raise typer.Exit(2) from None
@@ -90,6 +79,46 @@ def analyze(
         typer.secho(f"  warning: {w}", fg="yellow")
     for p in written:
         typer.echo(f"  wrote {p}")
+
+
+def _loops_from_options(pads, on, off, loop_file):
+    """(single, on, off, spec) from --pads / --on --off / --loop; exactly one form is allowed."""
+    from loopviz.model.loop import LoopDefinition
+
+    spec = json.loads(loop_file.read_text(encoding="utf-8")) if loop_file is not None else None
+    given = [x is not None for x in (pads, on or off, spec)]
+    if sum(given) != 1:
+        raise typer.BadParameter("give exactly one of --pads, --on/--off or --loop")
+    if spec is not None and "on" in spec:
+        return None, LoopDefinition.from_json(spec["on"]), LoopDefinition.from_json(spec["off"]), spec
+    if spec is not None:
+        return LoopDefinition.from_json(spec), None, None, spec
+    if pads is not None:
+        return LoopDefinition.parse(pads, "loop"), None, None, None
+    if not (on and off):
+        raise typer.BadParameter("--on and --off go together")
+    return None, LoopDefinition.parse(on, "on"), LoopDefinition.parse(off, "off"), None
+
+
+def _add_hf(b, loops, settings, freq: float, hf_cell: float, report: dict, jpath: Path) -> None:
+    """Run FastHenry, add its result to the report (rewriting the JSON) and print it."""
+    from loopviz.hf.fasthenry import HFSettings, analyze_hf
+
+    typer.echo(f"  FastHenry at {freq:g} Hz (mesh {hf_cell:g} mm) ...")
+    r = analyze_hf(b, loops, HFSettings(freq_hz=freq, cell_mm=hf_cell), settings)
+    sm = report["summary"]
+    pkg = sm.get("package_inductance_nh") or 0.0
+    report["hf"] = r.to_json()
+    sm["hf_freq_hz"] = r.freq_hz
+    sm["hf_loop_inductance_nh"] = r.l_nh + pkg
+    sm["hf_resistance_mohm"] = r.r_mohm
+    report["warnings"] += [f"HF: {w}" for w in r.warnings]
+    jpath.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    what = "hot-loop" if r.kind == "switching" else "loop"
+    typer.echo(f"  HF {what} inductance {sm['hf_loop_inductance_nh']:8.2f} nH at {r.freq_hz:g} Hz"
+               + (f" (incl. {pkg:.2f} nH packages)" if pkg else "")
+               + f"   R {r.r_mohm:.3f} mΩ   (DC-path estimate {sm['loop_inductance_nh']:.2f} nH)")
+    typer.echo(f"     {r.n_segments} segments, {r.n_filaments} filaments, {r.seconds:.1f} s")
 
 
 def _analyze_single(b, loop, settings, out: Path, stem: str, png: bool, board: Path):
@@ -148,6 +177,37 @@ def _analyze_switching(b, on_def, off_def, settings, out: Path, stem: str, png: 
     typer.echo(f"  switched current in: {', '.join(sm['hot_components'])}"
                f"   continuous (cancels): {', '.join(sm['shared_components']) or '—'}")
     return written, report
+
+
+@app.command("hf-export")
+def hf_export(
+    board: Path = typer.Argument(..., help="Board file (.kicad_pcb)"),
+    pads: str = typer.Option(None, "--pads", "-p", help="Loop as text"),
+    on: str = typer.Option(None, "--on", help="On-state loop (two-port model; needs --off)"),
+    off: str = typer.Option(None, "--off", help="Off-state loop"),
+    loop_file: Path = typer.Option(None, "--loop", "-l", help="Loop definition .loop.json"),
+    out: Path = typer.Option(Path("loop.inp"), "--out", "-o", help="FastHenry input file to write"),
+    freq: float = typer.Option(50e6, help="Frequency, Hz"),
+    hf_cell: float = typer.Option(0.5, help="Model mesh size, mm"),
+    window: float = typer.Option(5.0, help="Window margin around the loop pads, mm (0 = whole board)"),
+) -> None:
+    """Write the FastHenry model of a loop (one port) or an on/off pair (two ports) without running it."""
+    from loopviz.hf.fasthenry import HFSettings, build_model
+    from loopviz.io.base import load_board
+    from loopviz.solver.dc import LoopError
+
+    single, on_def, off_def, _ = _loops_from_options(pads, on, off, loop_file)
+    try:
+        m = build_model(load_board(board), [single] if single else [on_def, off_def],
+                        HFSettings(freq_hz=freq, cell_mm=hf_cell, window_margin_mm=window))
+    except LoopError as e:
+        typer.secho(f"error: {e}", fg="red", err=True)
+        raise typer.Exit(2) from None
+    out.write_text(m.to_inp(), encoding="ascii", newline="\n")
+    for w in m.warnings:
+        typer.secho(f"  warning: {w}", fg="yellow")
+    typer.echo(f"wrote {out}: {len(m.nodes)} nodes, {len(m.segments)} segments, ports "
+               + ", ".join(p[2] for p in m.ports) + f"; run: fasthenry {out.name}  (results in Zc.mat)")
 
 
 @app.command()

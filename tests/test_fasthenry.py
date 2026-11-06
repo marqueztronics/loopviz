@@ -51,7 +51,7 @@ def test_inp_is_consistent(boards):
     lines = text.splitlines()
     assert ".units mm" in lines and lines[-1] == ".end"
     assert re.search(r"^\.freq fmin=1e\+07 fmax=1e\+07", text, re.M)
-    defined = {ln.split()[0] for ln in lines if ln.startswith(("N", "V"))}
+    defined = {ln.split()[0] for ln in lines if ln.startswith("N")}
     for ln in lines:
         if ln.startswith("E"):
             n1, n2 = ln.split()[1:3]
@@ -125,3 +125,55 @@ def test_real_fasthenry_good_vs_bad(boards):
     assert g.r_mohm > g.r_dc_model_mohm  # skin effect raises R
     single = analyze_hf(boards["buck_good"], [LD.parse(BUCK_LOOPS["hot"])], hs)
     assert single.l_nh == pytest.approx(g.l_nh, rel=0.1)  # direct hot loop vs on − off
+
+
+@pytest.fixture
+def fake_fasthenry(monkeypatch):
+    """FastHenry 'installed' (the Python interpreter stands in for the binary) and its run faked."""
+    def fake_run(cmd, cwd, **kw):
+        n = sum(ln.startswith(".external") for ln in open(os.path.join(cwd, cmd[1])))
+        z = "Impedance matrix for frequency = 5e+07 1 x 1\n 0.002 +3.0e+00j\n" if n == 1 else ZC
+        with open(os.path.join(cwd, "Zc.mat"), "w") as f:
+            f.write(z)
+
+        class P:
+            returncode, stdout, stderr = 0, "", ""
+        return P()
+
+    monkeypatch.setenv("LOOPVIZ_FASTHENRY", sys.executable)
+    monkeypatch.setattr(fh.subprocess, "run", fake_run)
+
+
+def test_server_hf_endpoint(synth_dir, fake_fasthenry):
+    from fastapi.testclient import TestClient
+
+    from loopviz.server.app import create_app
+
+    c = TestClient(create_app([synth_dir / "buck_good.kicad_pcb"]))
+    assert c.get("/api/capabilities").json()["fasthenry"] == sys.executable
+    r = c.post("/api/boards/a/hf", json={"loops": [{"pads": BUCK_LOOPS["hot"]}], "freq_hz": 5e7})
+    assert r.status_code == 200, r.text
+    d = r.json()
+    assert d["kind"] == "loop" and d["l_nh"] == pytest.approx(3.0 / (2 * math.pi * 5e7) * 1e9)
+    bad = c.post("/api/boards/a/hf", json={"loops": [{"pads": "Q1.D Q2.S"}]})
+    assert bad.status_code == 422
+
+
+def test_cli_hf_export_and_analyze_hf(synth_dir, tmp_path, fake_fasthenry):
+    from typer.testing import CliRunner
+
+    from loopviz.cli import app
+
+    board = str(synth_dir / "buck_good.kicad_pcb")
+    inp = tmp_path / "sw.inp"
+    r = CliRunner().invoke(app, ["hf-export", board, "--on", BUCK_LOOPS["on"], "--off", BUCK_LOOPS["off"],
+                                 "-o", str(inp)])
+    assert r.exit_code == 0, r.output
+    assert inp.read_text().count(".external") == 2
+    r = CliRunner().invoke(app, ["analyze", board, "--pads", BUCK_LOOPS["hot"], "--hf", "--no-png",
+                                 "-o", str(tmp_path), "--name", "hot", "--cell", "0.1"])
+    assert r.exit_code == 0, r.output
+    assert "HF loop inductance" in r.output
+    import json
+    d = json.loads((tmp_path / "hot.json").read_text(encoding="utf-8"))
+    assert d["summary"]["hf_loop_inductance_nh"] > 0 and d["hf"]["mode"].startswith("fasthenry@")

@@ -363,7 +363,7 @@ def _model_from_network(board, loops, ls, net: Network, hs: HFSettings, s: Solve
         ring = math.pi * (r**2 - max(r - t_p, 0.0) ** 2)
         prev = None
         for k, (layer, sid) in enumerate(v.layer_nodes):
-            nm = f"V{vi}_{k}"
+            nm = f"NV{vi}_{k}"  # FastHenry: node names start with N
             nodes[nm] = (v.x, v.y, zs[layer])
             members.setdefault(find(sid), []).append(nm)
             if prev is not None and find(prev[1]) != find(sid):

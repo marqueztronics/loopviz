@@ -8,7 +8,8 @@ import { CrossSection } from './CrossSection'
 import { Results, SwitchingSummary } from './Results'
 import { ComparePane, ComparePanel } from './ComparePanel'
 import { headlineOf, type Pin } from './compare'
-import type { BoardJ, LoopValidation, SolveResult, SwitchingResult, ViewKey } from './types'
+import { HFPanel } from './HFPanel'
+import type { BoardJ, HFResultJ, LoopValidation, SolveResult, SwitchingResult, ViewKey } from './types'
 
 type Mode = 'inspect' | 'pick'
 type LoopKey = 'single' | 'on' | 'off'
@@ -81,6 +82,16 @@ export default function App() {
   const [sideBySide, setSideBySide] = useState<number | null>(null)
   const [linked, setLinked] = useState(true)
   const sidePin = pins.find((x) => x.id === sideBySide) ?? null
+  const [fasthenry, setFasthenry] = useState<string | null | undefined>(undefined)
+  const [hf, setHf] = useState<HFResultJ | null>(null)
+  useEffect(() => {
+    api
+      .capabilities()
+      .then((c) => setFasthenry(c.fasthenry))
+      .catch(() => setFasthenry(null))
+  }, [])
+  // a FastHenry result belongs to the DC result it was run with
+  useEffect(() => setHf(null), [result, sw])
 
   // ---- board loading ------------------------------------------------------------------
   const refreshBoards = () =>
@@ -261,7 +272,7 @@ export default function App() {
     ? sw.on.loop.pads !== loopToText(loops.on) || sw.off.loop.pads !== loopToText(loops.off)
     : !!result && result.loop.pads !== loopToText(loops.single)
 
-  const headline = headlineOf(result, sw)
+  const headline = headlineOf(result, sw, hf)
   const variantLabel = () => {
     const stem = (board?.source ?? 'board').replace(/^.*[\\/]/, '').replace(/\.kicad_pcb$/, '')
     return `${stem}:${loopName || (sw ? 'switching' : 'loop')}`
@@ -517,6 +528,18 @@ export default function App() {
             }}
             sideBySide={sideBySide}
             setSideBySide={setSideBySide}
+          />
+        )}
+        {board && (sw || result?.geometry) && !stale && (
+          <HFPanel
+            boardId={board.id}
+            loops={sw ? [sw.on.loop.pads, sw.off.loop.pads] : [result!.loop.pads]}
+            available={fasthenry}
+            dcL={sw ? sw.summary.l_hot_geom_nh : result!.geometry!.l_geom_nh}
+            pkgL={sw ? sw.summary.l_hot_pkg_nh : result!.geometry!.l_pkg_nh}
+            settings={{ current_a: Number(currentA) || 1 }}
+            hf={hf}
+            setHf={setHf}
           />
         )}
         {sw && <SwitchingSummary sw={sw} view={view} setView={setView} />}

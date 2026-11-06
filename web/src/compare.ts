@@ -2,7 +2,7 @@
 
 import type { OverlayPath } from './BoardView'
 import type { Palette } from './heatmap'
-import type { SolveResult, SwitchingResult } from './types'
+import type { HFResultJ, SolveResult, SwitchingResult } from './types'
 
 export interface Headline {
   kind: 'loop' | 'switching'
@@ -12,6 +12,8 @@ export interface Headline {
   r_mohm: number // loop copper R (switching: on-state)
   l_on_nh?: number
   l_off_nh?: number
+  l_hf_nh?: number // FastHenry L (incl. packages), if it was run
+  hf_freq_mhz?: number
 }
 
 export interface Pin {
@@ -24,7 +26,20 @@ export interface Pin {
   palette: Palette
 }
 
-export function headlineOf(result: SolveResult | null, sw: SwitchingResult | null): Headline | null {
+export function headlineOf(
+  result: SolveResult | null,
+  sw: SwitchingResult | null,
+  hf: HFResultJ | null = null,
+): Headline | null {
+  const h = headlineDC(result, sw)
+  if (h && hf) {
+    h.l_hf_nh = hf.l_nh + (sw ? sw.summary.l_hot_pkg_nh : (result?.geometry?.l_pkg_nh ?? 0))
+    h.hf_freq_mhz = hf.freq_hz / 1e6
+  }
+  return h
+}
+
+function headlineDC(result: SolveResult | null, sw: SwitchingResult | null): Headline | null {
   if (sw) {
     const s = sw.summary
     return {
@@ -50,6 +65,7 @@ export function headlineOf(result: SolveResult | null, sw: SwitchingResult | nul
 
 export const METRICS: { key: keyof Headline; label: string; unit: string; digits: number }[] = [
   { key: 'l_nh', label: 'Loop L (hot if switching)', unit: 'nH', digits: 2 },
+  { key: 'l_hf_nh', label: 'FastHenry L (same loop)', unit: 'nH', digits: 2 },
   { key: 'area_top_mm2', label: 'Area, top view', unit: 'mm²', digits: 1 },
   { key: 'area_vertical_mm2', label: 'Area, vertical', unit: 'mm²', digits: 2 },
   { key: 'r_mohm', label: 'Copper R (on-state)', unit: 'mΩ', digits: 3 },

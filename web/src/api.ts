@@ -1,4 +1,4 @@
-import type { BoardJ, LoopValidation, SolveResult, SwitchingResult } from './types'
+import type { BoardJ, HFResultJ, LoopValidation, SolveResult, SwitchingResult } from './types'
 
 async function json<T>(r: Response): Promise<T> {
   if (!r.ok) {
@@ -38,4 +38,17 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ on: { pads: on, name: 'on' }, off: { pads: off, name: 'off' }, settings }),
     }).then((r) => json<SwitchingResult>(r)),
+  capabilities: () => fetch('/api/capabilities').then((r) => json<{ fasthenry: string | null }>(r)),
+  solveHF: (
+    id: string,
+    loops: { pads: string; name: string }[],
+    freq_hz: number,
+    cell_mm: number,
+    settings: Record<string, unknown>,
+  ) =>
+    fetch(`/api/boards/${id}/hf`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ loops, freq_hz, cell_mm, settings }),
+    }).then((r) => json<HFResultJ>(r)),
 }
