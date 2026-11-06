@@ -5,6 +5,13 @@ splits conductors into filaments and solves for the current distribution at each
 including all mutual inductances. It must be installed separately; loopviz finds it on PATH,
 in the usual FastFieldSolvers install folder, or through ``LOOPVIZ_FASTHENRY``.
 
+Two kinds of binary are supported: a console ``fasthenry`` (Unix builds; run as
+``fasthenry loop.inp``) and FastFieldSolvers' Windows ``FastHenry2.exe``, a GUI program that
+ignores command-line arguments and is driven through its COM Automation interface
+(``FastHenry2.Document``). loopviz drives it with a short Windows PowerShell script, so no
+extra Python package is needed. Both write ``Zc.mat`` next to the input file, which is what
+loopviz reads.
+
 Model export
 ------------
 The model is built from the same network as the DC solve (``build_network``), on a coarser
@@ -421,6 +428,39 @@ class RunOutput:
     log: str
 
 
+def is_automation_binary(exe: str) -> bool:
+    """FastFieldSolvers' Windows FastHenry2.exe: a GUI program driven through COM Automation."""
+    return os.name == "nt" and os.path.basename(exe).lower().startswith("fasthenry2")
+
+
+# Drives FastHenry2.exe through COM Automation: Run, poll IsRunning, Quit. Zc.mat appears next
+# to the input file. Exit code 0 = finished (Zc.mat is checked by the caller).
+_COM_SCRIPT = r"""param([string]$Inp, [double]$TimeoutS)
+$ErrorActionPreference = 'Stop'
+try { $fh = New-Object -ComObject FastHenry2.Document }
+catch { Write-Output "cannot create the FastHenry2.Document COM object: $_"; exit 3 }
+try {
+  if (-not $fh.Run('"' + $Inp + '"')) { Write-Output 'FastHenry2 did not start a simulation'; exit 4 }
+  $t0 = Get-Date
+  while ($fh.IsRunning()) {  # a method in the type library: as a property it reads $null
+    Start-Sleep -Milliseconds 200
+    if (((Get-Date) - $t0).TotalSeconds -gt $TimeoutS) { $fh.Stop(); Write-Output 'timeout'; exit 5 }
+  }
+} finally { [void]$fh.Quit() }
+exit 0
+"""
+
+
+def _command(exe: str, work: str, timeout_s: float) -> list[str]:
+    if not is_automation_binary(exe):
+        return [exe, "loop.inp"]
+    script = os.path.join(work, "run_fasthenry2.ps1")
+    with open(script, "w", encoding="utf-8", newline="\r\n") as f:
+        f.write(_COM_SCRIPT)
+    return ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
+            "-Inp", os.path.join(work, "loop.inp"), "-TimeoutS", f"{timeout_s:g}"]
+
+
 def run_model(model: FHModel, exe: str, timeout_s: float = 1800.0, keep_dir: str | None = None) -> RunOutput:
     with tempfile.TemporaryDirectory(prefix="loopviz_fh_") as tmp:
         work = keep_dir or tmp
@@ -428,9 +468,10 @@ def run_model(model: FHModel, exe: str, timeout_s: float = 1800.0, keep_dir: str
         inp = os.path.join(work, "loop.inp")
         with open(inp, "w", encoding="ascii", newline="\n") as f:
             f.write(model.to_inp())
+        cmd = _command(exe, work, timeout_s)
         t0 = time.perf_counter()
         try:
-            p = subprocess.run([exe, "loop.inp"], cwd=work, capture_output=True, text=True, timeout=timeout_s)
+            p = subprocess.run(cmd, cwd=work, capture_output=True, text=True, timeout=timeout_s + 60)
         except subprocess.TimeoutExpired:
             raise LoopError(f"FastHenry did not finish within {timeout_s:g} s") from None
         except OSError as e:
@@ -440,7 +481,9 @@ def run_model(model: FHModel, exe: str, timeout_s: float = 1800.0, keep_dir: str
         zc = os.path.join(work, "Zc.mat")
         if not os.path.exists(zc):
             tail = "\n".join(log.strip().splitlines()[-8:])
-            raise LoopError(f"FastHenry produced no Zc.mat (exit code {p.returncode}):\n{tail}")
+            hint = (" FastHenry2 rejected the model or failed; export it with `loopviz hf-export` and open "
+                    "it in FastHenry2 to see its messages." if is_automation_binary(exe) else "")
+            raise LoopError(f"FastHenry produced no Zc.mat (exit code {p.returncode}):{hint}\n{tail}")
         with open(zc, encoding="ascii", errors="replace") as f:
             f_hz, z = parse_zc(f.read())[-1]
         return RunOutput(z, f_hz, dt, log)

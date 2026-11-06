@@ -115,7 +115,7 @@ def test_missing_fasthenry_is_a_clear_error(boards, monkeypatch):
 
 @pytest.mark.skipif(not HAVE_FH, reason="FastHenry not installed")
 def test_real_fasthenry_good_vs_bad(boards):
-    hs = HFSettings(cell_mm=0.5, freq_hz=50e6)
+    hs = HFSettings(cell_mm=1.0, freq_hz=50e6, nhinc=2)  # coarse: a real run takes a while
     res = {}
     for name in ("buck_good", "buck_bad"):
         on, off = LD.parse(BUCK_LOOPS["on"], "on"), LD.parse(BUCK_LOOPS["off"], "off")
@@ -177,3 +177,13 @@ def test_cli_hf_export_and_analyze_hf(synth_dir, tmp_path, fake_fasthenry):
     import json
     d = json.loads((tmp_path / "hot.json").read_text(encoding="utf-8"))
     assert d["summary"]["hf_loop_inductance_nh"] > 0 and d["hf"]["mode"].startswith("fasthenry@")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="FastHenry2.exe automation is Windows-only")
+def test_fasthenry2_is_driven_through_automation(tmp_path):
+    exe = r"C:\Program Files (x86)\FastFieldSolvers\FastHenry2\FastHenry2.exe"
+    assert fh.is_automation_binary(exe) and not fh.is_automation_binary(r"C:\tools\fasthenry.exe")
+    cmd = fh._command(exe, str(tmp_path), 60)
+    assert cmd[0] == "powershell.exe" and cmd[-1] == "60"
+    script = (tmp_path / "run_fasthenry2.ps1").read_text()
+    assert "FastHenry2.Document" in script and "IsRunning()" in script  # a method, not a property
