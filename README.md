@@ -8,12 +8,13 @@ inductance.
 > **Every number is an estimate.** loopviz is a layout-comparison aid, not a field solver.
 > Assumptions are listed in the UI and in every report.
 
-Status: **milestone 4** — KiCad loader, board viewer (layers, nets), pad picking and loop
+Status: **milestone 5** — KiCad loader, board viewer (layers, nets), pad picking and loop
 validation, synthetic test boards, a DC current-spreading solver (heatmaps, current
 direction, via current shares, per-segment resistance, parallel-branch current split), the
 loop's current-centroid path with top-view and vertical area, an estimated loop inductance,
 a cross-section view, buck on/off-state loops with the **hot loop** as their difference,
-variant comparison (UI and `loopviz compare`), and `loopviz analyze` for JSON + PNG reports.
+variant comparison (UI and `loopviz compare`), `loopviz analyze` for JSON + PNG reports, and an
+optional FastHenry backend for the loop impedance at switching frequencies.
 
 ## Quick start
 
@@ -67,6 +68,22 @@ pinned variants next to the current result, with the change relative to the firs
 Pick a pinned variant for **side by side** to see its board next to the current one — on the
 current view's colour scale, with zoom and pan linked.
 
+### High frequency (FastHenry, optional)
+
+The DC model spreads return current along the lowest-resistance path; at switching
+frequencies it crowds under the forward path instead (lowest inductance). With
+[FastHenry](https://www.fastfieldsolvers.com/) installed, the **High frequency** panel (and
+`loopviz analyze --hf`) solves the same loop — or both states of a switching loop, as a
+two-port — at a chosen frequency (default 50 MHz), with skin and proximity effect.
+
+* Windows: install the free FastFieldSolvers bundle; elsewhere build `fasthenry` from source.
+  loopviz looks on `PATH`, in the FastFieldSolvers install folder, or at `$LOOPVIZ_FASTHENRY`.
+* The model is the DC network on a coarser mesh (`--hf-cell`, default 0.5 mm): copper cells
+  become a mesh of segments, vias plated barrels, pads equipotential, components ideal shorts,
+  and the driving part a port. For on/off loops each state's own switch is a port and
+  L_hot = Z11 + Z22 − 2·Z12. Only the loop nets' copper inside the window is modelled.
+* `loopviz hf-export ... -o loop.inp` writes the model without running it.
+
 Loop text syntax (also used by the CLI):
 
 ```
@@ -104,6 +121,9 @@ showing both paths and an on and an off cross-section. `--loop` also accepts an 
 file saved from the UI. `compare` prints each report's headline numbers with the change
 relative to the first.
 
+Add `--hf` (with `--freq`, `--hf-cell`) to also run FastHenry; the report then carries
+`hf_loop_inductance_nh` and `hf_resistance_mohm`, which `compare` lists too.
+
 ## How the estimates are made (short version)
 
 * **DC solve:** each copper layer of the loop's nets is rasterized onto a grid and solved as a
@@ -115,10 +135,10 @@ relative to the first.
   from how widely the current spreads (reduced-kernel Neumann integral; checked against the
   circle and rectangle formulas). DC return current spreads wider than at switching
   frequencies, so for plane returns the path, area and L are **pessimistic** — use them to
-  compare layouts.
+  compare layouts, or run FastHenry for frequency-dependent results.
 * **Hot loop:** the solver is linear and both states are solved on the same copper, so the
   hot-loop current is exactly on − off. Its inductance uses both paths with weights +1 and −1,
-  so the mutual inductance between the two states is included. A FastHenry backend for frequency-dependent results is planned.
+  so the mutual inductance between the two states is included.
 
 ## Development
 
