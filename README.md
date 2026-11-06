@@ -78,6 +78,12 @@ two-port — at a chosen frequency (default 50 MHz), with skin and proximity eff
 
 * Windows: install the free FastFieldSolvers bundle; elsewhere build `fasthenry` from source.
   loopviz looks on `PATH`, in the FastFieldSolvers install folder, or at `$LOOPVIZ_FASTHENRY`.
+  The Windows `FastHenry2.exe` takes no command-line arguments, so loopviz drives it through
+  its COM Automation interface (via Windows PowerShell; nothing extra to install).
+* Run time: on the synthetic buck boards about 25 s at 1 mm; a real two-layer-plus board
+  loop took about 17 min. A 0.5 mm mesh is ~20× slower and moved L by under 10 % on the test
+  boards. On dense boards 1 mm is coarser than the clearances — loopviz warns where cells hold
+  copper of two loop nets.
 * The model is the DC network on a coarser mesh (`--hf-cell`, default 1 mm): copper cells
   become a mesh of segments, vias plated barrels, pads equipotential, components ideal shorts,
   and the driving part a port. For on/off loops each state's own switch is a port and
