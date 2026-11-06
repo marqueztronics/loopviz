@@ -223,6 +223,41 @@ class _OpenCopper(LoopError):
     """A loop is not closed through the copper of the (possibly windowed) network."""
 
 
+@dataclass
+class LoopSetup:
+    """Checked segments, terminals and solve window of one or several loops on one network."""
+
+    segss: list[list[Segment]]
+    nets: set[str]
+    prefixes: list[str]  # terminal key prefix per loop ("" for a single loop)
+    terms_per: list[list[TerminalSpec]]
+    window: tuple[float, float, float, float] | None
+
+    @property
+    def all_terms(self) -> list[TerminalSpec]:
+        return [t for ts in self.terms_per for t in ts]
+
+
+def loop_setup(board: Board, loops: list[LoopDefinition], s: SolverSettings) -> LoopSetup:
+    segss = [_checked_segments(board, lp) for lp in loops]
+    nets = {x.net for segs in segss for x in segs if x.kind == "copper" and x.net}
+    prefixes = [f"L{k}:" if len(loops) > 1 else "" for k in range(len(loops))]
+    terms_per: list[list[TerminalSpec]] = []
+    for lp, pre in zip(loops, prefixes, strict=True):
+        terms_per.append([
+            TerminalSpec(pre + _term_key(i, bi), lp.resolve_terminal(board, t))
+            for i, node in enumerate(lp.nodes)
+            for bi, t in enumerate(node.branches)
+        ])
+    window = None
+    if s.window_margin_mm > 0:
+        xs = [p.x for ts in terms_per for t in ts for p in t.pads]
+        ys = [p.y for ts in terms_per for t in ts for p in t.pads]
+        m = s.window_margin_mm
+        window = (min(xs) - m, min(ys) - m, max(xs) + m, max(ys) + m)
+    return LoopSetup(segss, nets, prefixes, terms_per, window)
+
+
 def solve_loop(board: Board, loop: LoopDefinition, settings: SolverSettings | None = None) -> LoopSolution:
     return solve_loops(board, [loop], settings)[0]
 
@@ -234,24 +269,9 @@ def solve_loops(
     link currents can be added or subtracted cell by cell — e.g. hot loop = on-state − off-state.
     Each loop is still solved on its own: components of one loop are not links in another."""
     s = settings or SolverSettings()
-    segss = [_checked_segments(board, lp) for lp in loops]
-    nets = {x.net for segs in segss for x in segs if x.kind == "copper" and x.net}
-    prefixes = [f"L{k}:" if len(loops) > 1 else "" for k in range(len(loops))]
-    terms_per: list[list[TerminalSpec]] = []
-    for lp, pre in zip(loops, prefixes, strict=True):
-        terms_per.append([
-            TerminalSpec(pre + _term_key(i, bi), lp.resolve_terminal(board, t))
-            for i, node in enumerate(lp.nodes)
-            for bi, t in enumerate(node.branches)
-        ])
-    all_terms = [t for ts in terms_per for t in ts]
-    window = None
-    if s.window_margin_mm > 0:
-        xs = [p.x for t in all_terms for p in t.pads]
-        ys = [p.y for t in all_terms for p in t.pads]
-        m = s.window_margin_mm
-        window = (min(xs) - m, min(ys) - m, max(xs) + m, max(ys) + m)
-    net = build_network(board, nets, all_terms, s, window)
+    ls = loop_setup(board, loops, s)
+    segss, prefixes, terms_per, window = ls.segss, ls.prefixes, ls.terms_per, ls.window
+    net = build_network(board, ls.nets, ls.all_terms, s, window)
     try:
         return [
             _solve_on_network(board, lp, segs, net, terms, pre, s)

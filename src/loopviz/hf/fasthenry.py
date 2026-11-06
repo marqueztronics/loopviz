@@ -1,0 +1,516 @@
+"""FastHenry backend: loop impedance R(f) + jωL(f) with skin, proximity and current crowding.
+
+FastHenry (MIT; FastFieldSolvers' FastHenry2 on Windows) is a magnetoquasistatic solver: it
+splits conductors into filaments and solves for the current distribution at each frequency
+including all mutual inductances. It must be installed separately; loopviz finds it on PATH,
+in the usual FastFieldSolvers install folder, or through ``LOOPVIZ_FASTHENRY``.
+
+Model export
+------------
+The model is built from the same network as the DC solve (``build_network``), on a coarser
+grid (``HFSettings.cell_mm``):
+
+* every copper cell is a FastHenry node at the cell centre and at its layer's height;
+* edge-adjacent cells of the same net are joined by a segment one cell long, as wide as the
+  copper shared by the two cells and as thick as the foil. The width is taken from the DC
+  network's link conductance (g = σ·t·w/h), so the model's DC resistance equals the DC
+  solver's at the same cell size (a test checks this) — so each pour becomes a mesh of segments, like FastHenry's own
+  uniform planes but following arbitrary copper shapes;
+* via / PTH barrels are vertical segments with a square cross-section of the drill's area,
+  whose conductivity is scaled so the DC resistance equals the plated barrel's;
+* pads are equipotential (``.equiv`` of all cells under them), as in the DC model, and
+  components are ideal shorts (``.equiv`` of their terminals), except the driving component,
+  which is replaced by a port (``.external``).
+
+For a switching converter both states go into one model with one port each: the on-state's
+and the off-state's own switch (a component in one loop but not the other). Components
+both loops share are shorts. Port currents are both oriented along their loop, so
+``Z_hot = Z11 + Z22 − Z12 − Z21`` (port 1 driven with +I, port 2 with −I: exactly the
+switched current, nothing through the shared parts).
+
+Limitations (also in ``ASSUMPTIONS``): only copper of the loop's nets inside the solve
+window is modelled (no eddy currents in other nets' planes); one filament across each
+segment's width (lateral crowding is resolved by the cell mesh, not inside a cell); package
+inductance is added afterwards as user-entered values.
+"""
+
+from __future__ import annotations
+
+import glob
+import math
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+import scipy.sparse as sp
+from scipy.sparse.csgraph import connected_components
+from scipy.sparse.linalg import spsolve
+
+from loopviz.assumptions import SolverSettings
+from loopviz.model.board import Board
+from loopviz.model.loop import LoopDefinition, Segment
+from loopviz.solver.dc import LoopError, _pick_source, loop_setup
+from loopviz.solver.network import EXTERNAL, Network, build_network
+
+MU0 = 4e-7 * math.pi
+
+
+@dataclass
+class HFSettings:
+    freq_hz: float = 50e6
+    cell_mm: float = 0.5  # model mesh size; FastHenry's cost grows quickly with the segment count
+    window_margin_mm: float = 5.0  # copper beyond the loop pads' box + this margin is left out
+    nhinc: int | None = None  # filaments through the foil thickness; None = from the skin depth
+    max_segments: int = 60_000
+    timeout_s: float = 1800.0
+    executable: str | None = None  # FastHenry binary; None = search
+
+    def to_json(self) -> dict:
+        return dict(self.__dict__)
+
+
+ASSUMPTIONS = [
+    ("HF mode", "FastHenry magnetoquasistatic solve at the stated frequency: current distribution with skin "
+                "and proximity effect and all mutual inductances; no capacitance, no radiation."),
+    ("HF model", "loop nets' copper inside the solve window as a mesh of segments (one per cell face), "
+                 "vias as plated barrels, pads equipotential, components ideal shorts; the driving "
+                 "component is the port. Other nets' copper (e.g. planes the loop does not use) is not "
+                 "modelled, so eddy-current shielding by it is missing."),
+    ("HF mesh", "one filament across each segment's width (lateral crowding is resolved by the cell mesh, "
+                "so it is limited by the cell size); filaments through the foil from the skin depth."),
+    ("HF switching", "on- and off-state ports are each state's own switch; parts both states share are "
+                     "shorts. Z_hot = Z11 + Z22 − 2·Z12 drives exactly the switched current."),
+]
+
+
+def skin_depth_mm(freq_hz: float, sigma_s_per_m: float) -> float:
+    return 1e3 * math.sqrt(2.0 / (2 * math.pi * freq_hz * MU0 * sigma_s_per_m))
+
+
+# ---------------------------------------------------------------------------------------------
+# finding the solver
+
+
+_INSTALL_GLOBS = [
+    r"C:\Program Files*\FastFieldSolvers\**\fasthenry*.exe",
+    r"C:\Program Files*\FastFieldSolvers\**\FastHenry2*.exe",
+    "/usr/local/bin/fasthenry",
+    "/opt/*/bin/fasthenry",
+]
+
+
+def find_fasthenry(explicit: str | None = None) -> str | None:
+    """Path of a FastHenry executable, or None. Order: argument, $LOOPVIZ_FASTHENRY, PATH,
+    usual install folders."""
+    for c in (explicit, os.environ.get("LOOPVIZ_FASTHENRY")):
+        if c:
+            return c if os.path.isfile(c) else shutil.which(c)
+    for name in ("fasthenry", "fasthenry.exe", "FastHenry2"):
+        p = shutil.which(name)
+        if p:
+            return p
+    for pat in _INSTALL_GLOBS:
+        hits = sorted(glob.glob(pat, recursive=True))
+        # prefer the console solver over the GUI front end
+        hits.sort(key=lambda h: (0 if os.path.basename(h).lower().startswith("fasthenry.") else 1, h))
+        if hits:
+            return hits[0]
+    return None
+
+
+# ---------------------------------------------------------------------------------------------
+# model
+
+
+@dataclass
+class FHSegment:
+    name: str
+    n1: str
+    n2: str
+    w: float  # mm
+    h: float  # mm
+    sigma: float | None = None  # S/mm; None = default
+
+
+@dataclass
+class FHModel:
+    nodes: dict[str, tuple[float, float, float]]
+    segments: list[FHSegment]
+    equivs: list[list[str]]  # groups of nodes that are one node
+    ports: list[tuple[str, str, str]]  # (node_plus, node_minus, name), oriented along each loop
+    sigma_s_per_mm: float
+    nhinc: int
+    freq_hz: float
+    cell_mm: float
+    warnings: list[str] = field(default_factory=list)
+    title: str = "loopviz model"
+
+    @property
+    def n_filaments(self) -> int:
+        return len(self.segments) * self.nhinc
+
+    def to_inp(self) -> str:
+        out = [f"* {self.title}",
+               "* generated by loopviz; coordinates in mm, sigma in S/mm",
+               ".units mm",
+               f".default sigma={self.sigma_s_per_mm:.6g} nhinc={self.nhinc} nwinc=1 rh=2"]
+        out += [f"{n} x={x:.5f} y={y:.5f} z={z:.5f}" for n, (x, y, z) in self.nodes.items()]
+        for s in self.segments:
+            extra = f" sigma={s.sigma:.6g}" if s.sigma is not None else ""
+            out.append(f"{s.name} {s.n1} {s.n2} w={s.w:.5f} h={s.h:.5f}{extra}")
+        for g in self.equivs:
+            for k in range(1, len(g), 16):  # rep + up to 16 per line keeps lines short
+                out.append(".equiv " + " ".join([g[0], *g[k:k + 16]]))
+        for a, b, name in self.ports:
+            out.append(f".external {a} {b} {name}")
+        out.append(f".freq fmin={self.freq_hz:.6g} fmax={self.freq_hz:.6g} ndec=1")
+        out.append(".end")
+        return "\n".join(out) + "\n"
+
+    def dc_resistance(self) -> np.ndarray:
+        """Port resistance matrix (Ω) of the model treated as a resistor network — a cheap check
+        that the export is connected and matches the DC solver. Raises LoopError if a port is open."""
+        idx: dict[str, int] = {n: i for i, n in enumerate(self.nodes)}
+        parent = np.arange(len(idx))
+
+        def find(i: int) -> int:
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        for g in self.equivs:
+            r0 = find(idx[g[0]])
+            for n in g[1:]:
+                parent[find(idx[n])] = r0
+        roots = np.array([find(i) for i in range(len(idx))])
+        uniq, cls = np.unique(roots, return_inverse=True)
+        a = np.array([cls[idx[s.n1]] for s in self.segments])
+        b = np.array([cls[idx[s.n2]] for s in self.segments])
+        length = np.array([np.linalg.norm(np.subtract(self.nodes[s.n1], self.nodes[s.n2])) for s in self.segments])
+        sig = np.array([s.sigma if s.sigma is not None else self.sigma_s_per_mm for s in self.segments])
+        g = sig * np.array([s.w * s.h for s in self.segments]) / length
+        keep = a != b
+        a, b, g = a[keep], b[keep], g[keep]
+        n = len(uniq)
+        G = sp.coo_matrix((np.concatenate([g, g, -g, -g]),
+                           (np.concatenate([a, b, a, b]), np.concatenate([a, b, b, a]))), shape=(n, n)).tocsr()
+        ncomp, comp = connected_components(G, directed=False)
+        ports = [(cls[idx[p]], cls[idx[m]]) for p, m, _ in self.ports]
+        for (p, m), (_, _, name) in zip(ports, self.ports, strict=True):
+            if comp[p] != comp[m]:
+                raise LoopError(f"port {name}: the loop is not closed through the modelled copper")
+        # ground one node per connected piece (floating islands do not matter)
+        grounds = {int(np.flatnonzero(comp == c)[0]) for c in range(ncomp)}
+        free = np.array([i for i in range(n) if i not in grounds])
+        pos = -np.ones(n, np.int64)
+        pos[free] = np.arange(len(free))
+        Gr = G[free][:, free].tocsc()
+        R = np.zeros((len(ports), len(ports)))
+        for j, (p, m) in enumerate(ports):
+            rhs = np.zeros(len(free))
+            if pos[p] >= 0:
+                rhs[pos[p]] += 1.0
+            if pos[m] >= 0:
+                rhs[pos[m]] -= 1.0
+            v = np.zeros(n)
+            v[free] = spsolve(Gr, rhs)
+            for i, (pi, mi) in enumerate(ports):
+                R[i, j] = v[pi] - v[mi]
+        return R
+
+
+def _segment_role(loops: list[LoopDefinition], segss: list[list[Segment]], s: SolverSettings):
+    """Per loop: index of the port segment, and the set of refs shared with another loop."""
+    if len(loops) == 1:
+        return [_pick_source(segss[0], loops[0], s)], set()
+    refsets = [{r for x in segs if x.kind == "component" for r in x.refs} for segs in segss]
+    shared = set.intersection(*refsets)
+    ports = []
+    for lp, segs in zip(loops, segss, strict=True):
+        private = [x for x in segs if x.kind == "component" and not (set(x.refs) & shared)]
+        if not private:
+            raise LoopError(f"loop '{lp.name}' has no component of its own to drive it (all its parts are shared)")
+        ports.append(_pick_source(private, lp, s))
+    return ports, shared
+
+
+def build_model(board: Board, loops: list[LoopDefinition], hs: HFSettings | None = None,
+                settings: SolverSettings | None = None) -> FHModel:
+    """FastHenry model of one loop (one port) or of an on/off pair (two ports)."""
+    hs = hs or HFSettings()
+    base = settings or SolverSettings()
+    s = SolverSettings.from_json({**base.to_json(), "cell_mm": hs.cell_mm,
+                                  "window_margin_mm": hs.window_margin_mm})
+    ls = loop_setup(board, loops, s)
+    net = build_network(board, ls.nets, ls.all_terms, s, ls.window)
+    try:
+        model = _model_from_network(board, loops, ls, net, hs, s)
+        model.dc_resistance()
+        return model
+    except LoopError:
+        if ls.window is None:
+            raise
+    s2 = SolverSettings.from_json({**s.to_json(), "window_margin_mm": 0.0})
+    ls = loop_setup(board, loops, s2)
+    net = build_network(board, ls.nets, ls.all_terms, s2, None)
+    model = _model_from_network(board, loops, ls, net, hs, s2)
+    model.warnings.insert(0, f"the loop's copper leaves the {hs.window_margin_mm:g} mm HF window; "
+                             "modelled the whole board instead")
+    return model
+
+
+def _model_from_network(board, loops, ls, net: Network, hs: HFSettings, s: SolverSettings) -> FHModel:
+    warnings = list(net.warnings)
+    grid = net.grid
+    h = grid.h
+    xs, ys = grid.cell_centers()
+    sigma_mm = s.sigma_s_per_m * 1e-3
+    t_min = min(L.thickness_mm for L in net.layers)
+    delta = skin_depth_mm(hs.freq_hz, s.sigma_s_per_m)
+    # rh=2 spaces the filaments geometrically towards both surfaces, so ~t/δ of them resolve the skin
+    nhinc = hs.nhinc or int(min(5, max(1, math.ceil(t_min / delta))))
+
+    # ---- which super nodes are one conductor --------------------------------------------------
+    n_super = len(net.supers)
+    parent = list(range(n_super))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(i: int, j: int) -> None:
+        parent[find(j)] = find(i)
+
+    for a, b in zip(net.a[net.kind == EXTERNAL], net.b[net.kind == EXTERNAL], strict=True):
+        union(int(a), int(b))
+    T = net.terminals
+    port_ids, shared = _segment_role(loops, ls.segss, s)
+    port_terms: list[tuple[int, int]] = []
+    for lp, segs, pre, src in zip(loops, ls.segss, ls.prefixes, port_ids, strict=True):
+        n = len(lp.nodes)
+        for x in segs:
+            if x.kind != "component":
+                continue
+            i, j = x.index, (x.index + 1) % n
+            if x.index == src:
+                fr = [T[f"{pre}n{i}b{b}"] for b in range(len(lp.nodes[i].branches))]
+                to = [T[f"{pre}n{j}b{b}"] for b in range(len(lp.nodes[j].branches))]
+                for f in fr[1:]:
+                    union(fr[0], f)
+                for t in to[1:]:
+                    union(to[0], t)
+                port_terms.append((to[0], fr[0]))
+                continue
+            for bi, ref in enumerate(x.refs):
+                union(T[f"{pre}n{i}b{bi}"], T[f"{pre}n{j}b{bi}"])
+                c = lp.components.get(ref)
+                if c and c.esr_mohm > 0:
+                    warnings.append(f"{ref}: ESR is ignored by the HF model (ideal short)")
+
+    # ---- nodes ------------------------------------------------------------------------------------
+    nodes: dict[str, tuple[float, float, float]] = {}
+    members: dict[int, list[str]] = {}  # super root -> node names
+    names_per_layer = []
+    for li, L in enumerate(net.layers):
+        names = np.full(L.node.shape, "", dtype=object)
+        rr, cc = np.nonzero(L.node >= 0)
+        for r, c in zip(rr.tolist(), cc.tolist(), strict=True):
+            nm = f"N{li}_{r}_{c}"
+            names[r, c] = nm
+            nodes[nm] = (float(xs[c]), float(ys[r]), L.z_mm)
+            if L.is_super[r, c]:
+                members.setdefault(find(int(L.node[r, c])), []).append(nm)
+        names_per_layer.append(names)
+
+    # ---- face segments ----------------------------------------------------------------------------
+    segments: list[FHSegment] = []
+    for li, L in enumerate(net.layers):
+        names = names_per_layer[li]
+        root = np.where(L.is_super, L.node, -1)
+        if L.is_super.any():
+            sup = L.node[L.is_super]
+            root[L.is_super] = np.array([find(int(v)) for v in sup])
+        for axis in (1, 0):
+            sa = (slice(None), slice(None, -1)) if axis == 1 else (slice(None, -1), slice(None))
+            sb = (slice(None), slice(1, None)) if axis == 1 else (slice(1, None), slice(None))
+            ok = (L.node[sa] >= 0) & (L.node[sb] >= 0) & (L.net[sa] == L.net[sb])
+            ok &= ~((root[sa] >= 0) & (root[sa] == root[sb]))  # both in one equipotential region
+            # width from the DC network's own link conductance (g = σ·t·w/h), so the model's DC
+            # resistance equals the DC solver's, including its sub-cell placement of pad edges
+            link = L.link_x if axis == 1 else L.link_y
+            gs = s.sigma_s_per_m * L.thickness_mm * 1e-3
+            w = np.where(link >= 0, h * net.g[np.maximum(link, 0)] / gs, 0.0)
+            ok &= (link >= 0) & np.isfinite(w) & (w > 1e-3 * h)
+            for r, c in zip(*np.nonzero(ok), strict=True):
+                r2, c2 = (r, c + 1) if axis == 1 else (r + 1, c)
+                segments.append(FHSegment(f"E{len(segments)}", names[r, c], names[r2, c2],
+                                          float(w[r, c]), L.thickness_mm))
+
+    # ---- via / PTH barrels -------------------------------------------------------------------------
+    t_p = s.plating_um * 1e-3
+    zs = {L.name: L.z_mm for L in net.layers}
+    for vi, v in enumerate(net.vias):
+        r = v.drill / 2
+        side = v.drill * math.sqrt(math.pi) / 2  # square with the drill's area
+        ring = math.pi * (r**2 - max(r - t_p, 0.0) ** 2)
+        prev = None
+        for k, (layer, sid) in enumerate(v.layer_nodes):
+            nm = f"V{vi}_{k}"
+            nodes[nm] = (v.x, v.y, zs[layer])
+            members.setdefault(find(sid), []).append(nm)
+            if prev is not None and find(prev[1]) != find(sid):
+                segments.append(FHSegment(f"E{len(segments)}", prev[0], nm, side, side,
+                                          sigma_mm * ring / side**2))
+            prev = (nm, sid)
+
+    if len(segments) > hs.max_segments:
+        raise LoopError(f"HF model has {len(segments)} segments (limit {hs.max_segments}); increase the HF cell "
+                        f"size (now {h:g} mm) or reduce the window")
+
+    # ---- equivalences and ports ------------------------------------------------------------------
+    equivs = [g for g in members.values() if len(g) > 1]
+    ports = []
+    for k, (to, fr) in enumerate(port_terms):
+        a, b = members.get(find(to)), members.get(find(fr))
+        if not a or not b:
+            raise LoopError("a port terminal has no copper in the HF model (pad outside the window or not on "
+                            "any loop net layer)")
+        name = loops[k].name or f"port{k + 1}"
+        ports.append((a[0], b[0], re.sub(r"\W+", "_", name)))
+    title = " / ".join(f"{lp.name}: {lp.to_text()}" for lp in loops)
+    return FHModel(nodes, segments, equivs, ports, sigma_mm, nhinc, hs.freq_hz, h, warnings, title)
+
+
+# ---------------------------------------------------------------------------------------------
+# running and reading results
+
+_HEADER = re.compile(r"Impedance matrix for frequency\s*=\s*([-+0-9.eE]+)\s+(\d+)\s*x\s*(\d+)")
+_UNUM = r"(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
+_COMPLEX = re.compile(rf"([-+]?{_UNUM})\s*([-+])\s*({_UNUM})j")
+
+
+def parse_zc(text: str) -> list[tuple[float, np.ndarray]]:
+    """Parse FastHenry's Zc.mat: [(frequency, complex impedance matrix in Ω)]."""
+    out = []
+    heads = list(_HEADER.finditer(text))
+    for k, m in enumerate(heads):
+        f, nr, nc = float(m.group(1)), int(m.group(2)), int(m.group(3))
+        body = text[m.end(): heads[k + 1].start() if k + 1 < len(heads) else len(text)]
+        vals = [complex(float(a), (1 if sg == "+" else -1) * float(b)) for a, sg, b in _COMPLEX.findall(body)]
+        if len(vals) < nr * nc:
+            raise ValueError(f"Zc.mat: expected {nr * nc} values at f = {f:g}, found {len(vals)}")
+        out.append((f, np.array(vals[: nr * nc]).reshape(nr, nc)))
+    if not out:
+        raise ValueError("Zc.mat: no impedance matrix found")
+    return out
+
+
+@dataclass
+class RunOutput:
+    z: np.ndarray
+    freq_hz: float
+    seconds: float
+    log: str
+
+
+def run_model(model: FHModel, exe: str, timeout_s: float = 1800.0, keep_dir: str | None = None) -> RunOutput:
+    with tempfile.TemporaryDirectory(prefix="loopviz_fh_") as tmp:
+        work = keep_dir or tmp
+        os.makedirs(work, exist_ok=True)
+        inp = os.path.join(work, "loop.inp")
+        with open(inp, "w", encoding="ascii", newline="\n") as f:
+            f.write(model.to_inp())
+        t0 = time.perf_counter()
+        try:
+            p = subprocess.run([exe, "loop.inp"], cwd=work, capture_output=True, text=True, timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            raise LoopError(f"FastHenry did not finish within {timeout_s:g} s") from None
+        except OSError as e:
+            raise LoopError(f"could not run FastHenry ({exe}): {e}") from None
+        dt = time.perf_counter() - t0
+        log = (p.stdout or "") + (p.stderr or "")
+        zc = os.path.join(work, "Zc.mat")
+        if not os.path.exists(zc):
+            tail = "\n".join(log.strip().splitlines()[-8:])
+            raise LoopError(f"FastHenry produced no Zc.mat (exit code {p.returncode}):\n{tail}")
+        with open(zc, encoding="ascii", errors="replace") as f:
+            f_hz, z = parse_zc(f.read())[-1]
+        return RunOutput(z, f_hz, dt, log)
+
+
+# ---------------------------------------------------------------------------------------------
+# analysis
+
+
+@dataclass
+class HFResult:
+    kind: str  # "loop" | "switching"
+    freq_hz: float
+    z: np.ndarray  # port impedance matrix, Ω
+    ports: list[str]
+    r_mohm: float  # loop (or hot loop) resistance at freq
+    l_nh: float  # loop (or hot loop) inductance at freq, copper only
+    r_dc_model_mohm: float  # same combination from the model's DC resistance (export check)
+    port_l_nh: list[float]
+    m_nh: float | None  # on/off mutual inductance (switching)
+    cell_mm: float
+    nhinc: int
+    n_segments: int
+    n_filaments: int
+    seconds: float
+    executable: str
+    warnings: list[str]
+    assumptions: list[dict]
+
+    def to_json(self) -> dict:
+        d = {k: v for k, v in self.__dict__.items() if k != "z"}
+        d["z_ohm"] = [[[float(c.real), float(c.imag)] for c in row] for row in self.z]
+        d["mode"] = f"fasthenry@{self.freq_hz:g}Hz"
+        return d
+
+
+def _combine(z: np.ndarray) -> complex:
+    return complex(z[0, 0]) if z.shape[0] == 1 else complex(z[0, 0] + z[1, 1] - z[0, 1] - z[1, 0])
+
+
+def analyze_hf(board: Board, loops: list[LoopDefinition], hs: HFSettings | None = None,
+               settings: SolverSettings | None = None, keep_dir: str | None = None) -> HFResult:
+    """Run FastHenry on one loop, or on [on, off] (hot loop = on − off)."""
+    hs = hs or HFSettings()
+    exe = find_fasthenry(hs.executable)
+    if not exe:
+        raise LoopError("FastHenry not found: install it (FastFieldSolvers bundle on Windows, or build "
+                        "fasthenry from source) and put it on PATH or set LOOPVIZ_FASTHENRY")
+    model = build_model(board, loops, hs, settings)
+    r_dc = model.dc_resistance()
+    run = run_model(model, exe, hs.timeout_s, keep_dir)
+    w = 2 * math.pi * run.freq_hz
+    zl = _combine(run.z)
+    rdc = r_dc[0, 0] if r_dc.shape[0] == 1 else r_dc[0, 0] + r_dc[1, 1] - r_dc[0, 1] - r_dc[1, 0]
+    m = None
+    if run.z.shape[0] == 2:
+        m = float((run.z[0, 1] + run.z[1, 0]).imag / 2 / w * 1e9)
+    warnings = list(model.warnings)
+    if zl.real < 0 or zl.imag < 0:
+        warnings.append("FastHenry returned a negative loop R or L: the model is probably too coarse")
+    return HFResult(
+        kind="loop" if len(loops) == 1 else "switching",
+        freq_hz=run.freq_hz, z=run.z, ports=[p[2] for p in model.ports],
+        r_mohm=zl.real * 1e3, l_nh=zl.imag / w * 1e9, r_dc_model_mohm=float(rdc) * 1e3,
+        port_l_nh=[float(run.z[i, i].imag / w * 1e9) for i in range(run.z.shape[0])], m_nh=m,
+        cell_mm=model.cell_mm, nhinc=model.nhinc, n_segments=len(model.segments),
+        n_filaments=model.n_filaments, seconds=run.seconds, executable=exe, warnings=warnings,
+        assumptions=[{"name": n, "text": t} for n, t in ASSUMPTIONS]
+        + [{"name": "HF settings", "text": f"f = {run.freq_hz:g} Hz, cell {model.cell_mm:g} mm, "
+            f"{model.nhinc} filaments through the foil (skin depth "
+            f"{skin_depth_mm(run.freq_hz, (settings or SolverSettings()).sigma_s_per_m) * 1e3:.1f} µm), "
+            f"{len(model.segments)} segments"}],
+    )
