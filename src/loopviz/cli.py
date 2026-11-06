@@ -49,7 +49,7 @@ def analyze(
     png: bool = typer.Option(True, "--png/--no-png", help="Write PNG renders"),
     hf: bool = typer.Option(False, "--hf/--no-hf", help="Also run FastHenry (must be installed) at --freq"),
     freq: float = typer.Option(50e6, help="FastHenry frequency, Hz"),
-    hf_cell: float = typer.Option(0.5, help="FastHenry model mesh size, mm"),
+    hf_cell: float = typer.Option(1.0, help="FastHenry model mesh size, mm"),
 ) -> None:
     """Solve a loop (or on/off-state loops and their hot loop) and write a JSON report and PNGs.
     Every number is an estimate."""
@@ -188,7 +188,7 @@ def hf_export(
     loop_file: Path = typer.Option(None, "--loop", "-l", help="Loop definition .loop.json"),
     out: Path = typer.Option(Path("loop.inp"), "--out", "-o", help="FastHenry input file to write"),
     freq: float = typer.Option(50e6, help="Frequency, Hz"),
-    hf_cell: float = typer.Option(0.5, help="Model mesh size, mm"),
+    hf_cell: float = typer.Option(1.0, help="Model mesh size, mm"),
     window: float = typer.Option(5.0, help="Window margin around the loop pads, mm (0 = whole board)"),
 ) -> None:
     """Write the FastHenry model of a loop (one port) or an on/off pair (two ports) without running it."""

@@ -17,7 +17,7 @@ interface Props {
 
 export function HFPanel(p: Props) {
   const [freqMHz, setFreqMHz] = useState('50')
-  const [cell, setCell] = useState('0.5')
+  const [cell, setCell] = useState('1')
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const switching = p.loops.length === 2
@@ -31,7 +31,7 @@ export function HFPanel(p: Props) {
         p.boardId,
         p.loops.map((pads, i) => ({ pads, name: names[i] })),
         (Number(freqMHz) || 50) * 1e6,
-        Number(cell) || 0.5,
+        Number(cell) || 1,
         p.settings,
       )
       p.setHf(r)

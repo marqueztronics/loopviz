@@ -70,7 +70,7 @@ MU0 = 4e-7 * math.pi
 @dataclass
 class HFSettings:
     freq_hz: float = 50e6
-    cell_mm: float = 0.5  # model mesh size; FastHenry's cost grows quickly with the segment count
+    cell_mm: float = 1.0  # model mesh size; FastHenry time grows ~ segments^1.5 (0.5 mm: ~20x slower, L within ~10 %)
     window_margin_mm: float = 5.0  # copper beyond the loop pads' box + this margin is left out
     nhinc: int | None = None  # filaments through the foil thickness; None = from the skin depth
     max_segments: int = 60_000

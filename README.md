@@ -78,7 +78,7 @@ two-port — at a chosen frequency (default 50 MHz), with skin and proximity eff
 
 * Windows: install the free FastFieldSolvers bundle; elsewhere build `fasthenry` from source.
   loopviz looks on `PATH`, in the FastFieldSolvers install folder, or at `$LOOPVIZ_FASTHENRY`.
-* The model is the DC network on a coarser mesh (`--hf-cell`, default 0.5 mm): copper cells
+* The model is the DC network on a coarser mesh (`--hf-cell`, default 1 mm): copper cells
   become a mesh of segments, vias plated barrels, pads equipotential, components ideal shorts,
   and the driving part a port. For on/off loops each state's own switch is a port and
   L_hot = Z11 + Z22 − 2·Z12. Only the loop nets' copper inside the window is modelled.

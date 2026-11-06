@@ -51,7 +51,7 @@ class SwitchingRequest(BaseModel):
 class HFRequest(BaseModel):
     loops: list[LoopSpec]  # [loop] or [on, off]
     freq_hz: float = 50e6
-    cell_mm: float = 0.5
+    cell_mm: float = 1.0
     settings: dict = {}
 
 
