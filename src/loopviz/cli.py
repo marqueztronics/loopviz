@@ -14,17 +14,16 @@ app = typer.Typer(add_completion=False, help="PCB current-loop visualizer (estim
 
 @app.command()
 def serve(
-    boards: list[Path] = typer.Argument(None, help="Board file(s) to open (.kicad_pcb)"),
     host: str = typer.Option("127.0.0.1", help="Bind address (keep it local)"),
     port: int = typer.Option(8765),
     open_browser: bool = typer.Option(True, "--open/--no-open", help="Open the UI in a browser"),
 ) -> None:
-    """Start the local web UI."""
+    """Start the local web UI; open a .kicad_pcb from its start page."""
     import uvicorn
 
     from loopviz.server.app import create_app
 
-    application = create_app(boards or [])
+    application = create_app()
     url = f"http://{host}:{port}/"
     typer.echo(f"loopviz UI on {url}  (Ctrl+C to stop)")
     if open_browser:

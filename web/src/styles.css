@@ -418,3 +418,82 @@ select.narrow {
 .main.split .colorbar {
   right: calc(50% + 10px);
 }
+
+/* ---- home page ---- */
+.home {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: var(--bg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 16px;
+  overflow-y: auto;
+}
+.home-card {
+  width: 100%;
+  max-width: 560px;
+}
+.home-title {
+  font-size: 34px;
+  letter-spacing: -0.01em;
+}
+.home-sub {
+  margin: 2px 0 14px;
+  color: var(--accent);
+  font-size: 14px;
+}
+.home-text {
+  font-size: 14px;
+  line-height: 1.5;
+  margin: 0 0 20px;
+}
+.drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 170px;
+  border: 2px dashed var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  cursor: pointer;
+  transition:
+    border-color 0.12s,
+    background 0.12s;
+}
+.drop:hover,
+.drop.over {
+  border-color: var(--accent);
+}
+.drop.over {
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+}
+.drop.busy {
+  cursor: progress;
+}
+.drop-main {
+  font-size: 16px;
+}
+.drop-link {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.home-err {
+  margin-top: 10px;
+}
+.home-notes {
+  margin: 18px 0 0;
+  padding-left: 18px;
+  line-height: 1.6;
+}
+.board-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}

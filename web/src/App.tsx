@@ -9,6 +9,7 @@ import { Results, SwitchingSummary } from './Results'
 import { ComparePane, ComparePanel } from './ComparePanel'
 import { headlineOf, type Pin } from './compare'
 import { HFPanel } from './HFPanel'
+import { Home } from './Home'
 import type { BoardJ, HFResultJ, LoopValidation, SolveResult, SwitchingResult, ViewKey } from './types'
 
 type Mode = 'inspect' | 'pick'
@@ -22,7 +23,7 @@ const componentSegments = (r: SolveResult) =>
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const viewRef = useRef<BoardView | null>(null)
-  const [boards, setBoards] = useState<{ id: string; source: string }[]>([])
+  const [loading, setLoading] = useState(false)
   const [board, setBoard] = useState<BoardJ | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [visible, setVisible] = useState<Set<string>>(new Set())
@@ -94,19 +95,7 @@ export default function App() {
   useEffect(() => setHf(null), [result, sw])
 
   // ---- board loading ------------------------------------------------------------------
-  const refreshBoards = () =>
-    api
-      .listBoards()
-      .then(setBoards)
-      .catch((e) => setError(String(e)))
-  useEffect(() => {
-    refreshBoards()
-  }, [])
-  useEffect(() => {
-    if (!board && boards.length) openBoard(boards[0].id)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [boards])
-
+  // the home page opens a board; boards are not listed or reopened from the server's memory
   const openBoard = async (id: string) => {
     try {
       const b = await api.getBoard(id)
@@ -128,12 +117,15 @@ export default function App() {
 
   const onUpload = async (f: File | undefined) => {
     if (!f) return
+    setLoading(true)
+    setError(null)
     try {
       const { id } = await api.uploadBoard(f)
-      await refreshBoards()
       await openBoard(id)
     } catch (e) {
-      setError(String(e))
+      setError(String(e instanceof Error ? e.message : e))
+    } finally {
+      setLoading(false)
     }
   }
 
@@ -323,18 +315,25 @@ export default function App() {
         <section>
           <h2>Board</h2>
           <div className="row">
-            <select value={board?.id ?? ''} onChange={(e) => openBoard(e.target.value)}>
-              {boards.length === 0 && <option value="">(none loaded)</option>}
-              {boards.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.source}
-                </option>
-              ))}
-            </select>
-            <label className="btn">
-              Open…
-              <input type="file" accept=".kicad_pcb" hidden onChange={(e) => onUpload(e.target.files?.[0])} />
+            <span className="board-name" title={board?.source}>
+              {board?.source.split(/[\\/]/).pop()}
+            </span>
+            <label className="btn" title="open another .kicad_pcb (pinned results are kept for comparison)">
+              {loading ? 'Loading…' : 'Open…'}
+              <input
+                type="file"
+                accept=".kicad_pcb"
+                hidden
+                disabled={loading}
+                onChange={(e) => {
+                  onUpload(e.target.files?.[0])
+                  e.target.value = ''
+                }}
+              />
             </label>
+            <button onClick={() => setBoard(null)} title="back to the start page">
+              Close
+            </button>
           </div>
           {board && (
             <div className="muted small">
@@ -607,9 +606,9 @@ export default function App() {
               )}
             </>
           )}
-          {!board && !error && <span>Load a board: `loopviz serve board.kicad_pcb` or “Open…”</span>}
         </footer>
       </main>
+      {!board && <Home loading={loading} error={error} onFile={onUpload} />}
     </div>
   )
 }

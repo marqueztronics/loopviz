@@ -24,11 +24,15 @@ Requires Python ≥ 3.11 (Node ≥ 20 only to build the UI).
 python -m venv .venv
 .venv/Scripts/pip install -e ".[dev]"      # Linux/macOS: .venv/bin/pip
 cd web && npm install && npm run build && cd ..
-loopviz synth examples/boards              # writes the synthetic test boards
-loopviz serve examples/boards/buck_good.kicad_pcb examples/boards/buck_bad.kicad_pcb
+loopviz serve                              # opens the UI in your browser
 ```
 
-In the UI: click copper to highlight a net, toggle layers, then **Pick pads** and click
+The UI starts on a home page: drop a `.kicad_pcb` file there (or choose one). The file goes
+only to the local loopviz server. To try it without a board of your own,
+`loopviz synth examples/boards` writes the synthetic test boards (buck converters with a good
+and a bad layout, and simple strips) for you to open.
+
+With a board open: click copper to highlight a net, toggle layers, then **Pick pads** and click
 the pads of the loop in order. `shift+click` adds a pad to the same terminal,
 `ctrl/alt+click` adds a parallel component branch (e.g. several input caps).
 
