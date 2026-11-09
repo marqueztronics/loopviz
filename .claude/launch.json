@@ -4,13 +4,13 @@
     {
       "name": "loopviz",
       "runtimeExecutable": ".venv/Scripts/loopviz.exe",
-      "runtimeArgs": ["serve", "examples/boards/buck_good.kicad_pcb", "examples/boards/buck_bad.kicad_pcb", "examples/boards/plane_slot.kicad_pcb", "--no-open"],
+      "runtimeArgs": ["serve", "--no-open"],
       "port": 8765
     },
     {
       "name": "loopviz-dev",
       "runtimeExecutable": ".venv/Scripts/loopviz.exe",
-      "runtimeArgs": ["serve", "examples/boards/buck_good.kicad_pcb", "examples/boards/buck_bad.kicad_pcb", "examples/boards/plane_slot.kicad_pcb", "--no-open", "--port", "8766"],
+      "runtimeArgs": ["serve", "--no-open", "--port", "8766"],
       "port": 8766
     }
   ]
