@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import tempfile
+import threading
+import time
+import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
@@ -19,7 +22,7 @@ from loopviz.model.board import Board
 from loopviz.model.loop import LoopDefinition
 from loopviz.server.results import solution_to_json, switching_to_json
 from loopviz.server.serialize import board_to_json
-from loopviz.solver.dc import LoopError, solve_loop
+from loopviz.solver.dc import LoopError, loop_setup, solve_loop
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -146,22 +149,74 @@ def create_app(initial_boards: list[str | Path] | None = None) -> FastAPI:
 
         return {"fasthenry": find_fasthenry()}
 
+    # FastHenry runs take seconds to many minutes, so they run as a background job that the UI
+    # polls for progress (the step FastHenry is in) and can cancel. One job at a time: FastHenry
+    # is single-threaded and memory-hungry, and FastHenry2 is one COM server.
+    jobs: dict[str, dict] = {}
+    jobs_lock = threading.Lock()
+
     @app.post("/api/boards/{bid}/hf")
-    def solve_hf(bid: str, req: HFRequest) -> dict:
-        """FastHenry impedance of one loop or of an on/off pair (hot loop). Blocks while
-        FastHenry runs (seconds to minutes, depending on the mesh)."""
-        from loopviz.hf.fasthenry import HFSettings, analyze_hf
+    def start_hf(bid: str, req: HFRequest) -> dict:
+        """Start a FastHenry run on one loop or an on/off pair (hot loop); returns the job id."""
+        from loopviz.hf.fasthenry import HFCancelled, HFSettings, analyze_hf
 
         board = _get(bid)
         try:
             loops = [LoopDefinition.from_json(x.model_dump()) for x in req.loops]
             if len(loops) not in (1, 2):
                 raise ValueError("give one loop, or the on- and the off-state loop")
-            hs = HFSettings(freq_hz=req.freq_hz, cell_mm=req.cell_mm)
-            r = analyze_hf(board, loops, hs, SolverSettings.from_json(req.settings))
+            settings = SolverSettings.from_json(req.settings)
+            loop_setup(board, loops, settings)  # report a bad loop now, not from inside the job
         except (LoopError, ValueError) as e:
             raise HTTPException(422, str(e)) from e
-        return r.to_json()
+        with jobs_lock:
+            if any(j["state"] == "running" for j in jobs.values()):
+                raise HTTPException(409, "a FastHenry run is already in progress: wait for it or cancel it")
+            jid = uuid.uuid4().hex[:12]
+            job = {"id": jid, "state": "running", "progress": None, "result": None, "error": None,
+                   "cancel": threading.Event(), "t0": time.monotonic(), "t_progress": time.monotonic()}
+            jobs[jid] = job
+
+        def update(snapshot: dict) -> None:
+            job["progress"], job["t_progress"] = snapshot, time.monotonic()
+
+        def work() -> None:
+            try:
+                hs = HFSettings(freq_hz=req.freq_hz, cell_mm=req.cell_mm)
+                r = analyze_hf(board, loops, hs, settings,
+                               on_progress=update, cancel=job["cancel"])
+                job["result"], job["state"] = r.to_json(), "done"
+            except HFCancelled:
+                job["state"] = "cancelled"
+            except Exception as e:  # noqa: BLE001 - reported to the UI as the job's error
+                job["error"], job["state"] = str(e), "error"
+
+        threading.Thread(target=work, daemon=True, name=f"fasthenry-{jid}").start()
+        return {"job": jid}
+
+    def _job(jid: str) -> dict:
+        if jid not in jobs:
+            raise HTTPException(404, f"no FastHenry job {jid}")
+        return jobs[jid]
+
+    @app.get("/api/hf/{jid}")
+    def hf_status(jid: str) -> dict:
+        """State (running | done | error | cancelled), progress steps, and the result when done."""
+        job = _job(jid)
+        out = {k: v for k, v in job.items() if k in ("id", "state", "progress", "result", "error")}
+        if job["progress"] is not None and job["state"] == "running":  # times as of now, not of the last change
+            now = time.monotonic()
+            pr = out["progress"] = dict(job["progress"])
+            pr["elapsed_s"] = round(now - job["t0"], 1)
+            if pr["eta_s"] is not None:
+                pr["eta_s"] = max(0.0, pr["eta_s"] - (now - job["t_progress"]))
+        return out
+
+    @app.post("/api/hf/{jid}/cancel")
+    def hf_cancel(jid: str) -> dict:
+        job = _job(jid)
+        job["cancel"].set()
+        return {"state": job["state"]}
 
     if (STATIC_DIR / "index.html").exists():
         app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="static")

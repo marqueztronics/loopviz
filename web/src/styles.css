@@ -497,3 +497,52 @@ select.narrow {
   white-space: nowrap;
   font-weight: 600;
 }
+
+/* FastHenry progress: one segment per step */
+.hf-progress {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.hf-bar {
+  display: flex;
+  gap: 3px;
+  height: 6px;
+}
+.hf-seg {
+  flex: 1;
+  border-radius: 3px;
+  background: var(--line);
+}
+.hf-seg.done {
+  background: var(--accent);
+}
+.hf-seg.now {
+  background: linear-gradient(90deg, var(--line) 0%, var(--accent) 50%, var(--line) 100%);
+  background-size: 200% 100%;
+  animation: hf-run 1.4s linear infinite;
+}
+@keyframes hf-run {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -100% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hf-seg.now {
+    animation: none;
+    background: color-mix(in srgb, var(--accent) 50%, var(--line));
+  }
+}
+.hf-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.hf-progress .row {
+  justify-content: space-between;
+  align-items: center;
+}

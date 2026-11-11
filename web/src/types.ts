@@ -166,6 +166,23 @@ export interface HFResultJ {
   assumptions: { name: string; text: string }[]
 }
 
+/** Progress of a FastHenry run: the step FastHenry is in (read from its log). */
+export interface HFProgressJ {
+  steps: string[]
+  step: number
+  detail: string
+  elapsed_s: number
+  eta_s: number | null // seconds left, once one port's solve has been timed
+}
+
+export interface HFJobJ {
+  id: string
+  state: 'running' | 'done' | 'error' | 'cancelled'
+  progress: HFProgressJ | null
+  result: HFResultJ | null
+  error: string | null
+}
+
 export interface SolveResult {
   mode: 'dc'
   loop: { name: string; pads: string }

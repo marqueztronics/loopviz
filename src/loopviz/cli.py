@@ -104,7 +104,14 @@ def _add_hf(b, loops, settings, freq: float, hf_cell: float, report: dict, jpath
     from loopviz.hf.fasthenry import HFSettings, analyze_hf
 
     typer.echo(f"  FastHenry at {freq:g} Hz (mesh {hf_cell:g} mm) ...")
-    r = analyze_hf(b, loops, HFSettings(freq_hz=freq, cell_mm=hf_cell), settings)
+    shown = [-1]
+
+    def step(p: dict) -> None:  # one line per step, not per GMRES iteration
+        if p["step"] != shown[0]:
+            shown[0] = p["step"]
+            typer.echo(f"    [{p['elapsed_s']:6.1f} s] {p['step'] + 1}/{len(p['steps'])} {p['steps'][p['step']]}")
+
+    r = analyze_hf(b, loops, HFSettings(freq_hz=freq, cell_mm=hf_cell), settings, on_progress=step)
     sm = report["summary"]
     pkg = sm.get("package_inductance_nh") or 0.0
     report["hf"] = r.to_json()

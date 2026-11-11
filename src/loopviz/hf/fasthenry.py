@@ -50,7 +50,9 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -428,61 +430,190 @@ class RunOutput:
     log: str
 
 
+class HFCancelled(LoopError):
+    """The run was cancelled by the user."""
+
+
+class HFProgress:
+    """Which step of a FastHenry analysis is running, read from FastHenry's own log.
+
+    FastHenry reports phases, not a percentage: setup, the sparse preconditioner (usually the
+    longest step, with no progress output of its own), then one GMRES solve per port with its
+    iteration numbers. Progress is therefore a list of steps, the current one, a detail line
+    and, once one port's solve has been timed, an estimate of the time left for the others.
+    ``on_change`` is called (from the runner's reader thread) with ``snapshot()`` on changes.
+    """
+
+    def __init__(self, ports: list[str], on_change: Callable[[dict], None] | None = None):
+        self.ports = ports
+        self.on_change = on_change
+        solve = ["Solve"] if len(ports) == 1 else [f"Solve {p}-state port" for p in ports]
+        self.steps = ["Build the model", "FastHenry setup", "Preconditioner", *solve, "Read results"]
+        self.step = 0
+        self.detail = ""
+        self.t0 = time.perf_counter()
+        self._port_t: list[float] = []  # start time of each port's solve
+        self._tail = ""
+
+    @property
+    def _pre(self) -> int:
+        return 2
+
+    def _set(self, step: int, detail: str = "") -> None:
+        if (step, detail) != (self.step, self.detail):
+            self.step, self.detail = step, detail
+            if self.on_change:
+                self.on_change(self.snapshot())
+
+    def model_built(self, n_filaments: int) -> None:
+        self._set(1, f"{n_filaments:,} filaments")
+
+    def feed(self, text: str) -> None:
+        """Read new FastHenry log text (any chunking)."""
+        lines = (self._tail + text).split("\n")
+        self._tail = lines[-1][-400:]
+        if not re.fullmatch(r"[\d ]+", lines[-1].strip() or "x"):
+            lines.pop()  # an unfinished line is read once complete; GMRES iterations (no newline) now
+        for ln in lines:
+            s = ln.strip()
+            if "Forming sparse matrix preconditioner" in s:
+                self._set(self._pre, "usually the longest step; FastHenry reports no progress inside it")
+            elif m := re.match(r"conductor (\d+) from node", s):
+                self._port_t.append(time.perf_counter())
+                self._set(min(self._pre + 1 + int(m.group(1)), len(self.steps) - 2), "starting GMRES")
+            elif s and self.step > self._pre and re.fullmatch(r"[\d ]+", s):
+                self._set(self.step, f"GMRES iteration {s.split()[-1]}")
+            elif "impedance matrices dumped" in s:
+                self._set(len(self.steps) - 1)
+
+    def eta_s(self) -> float | None:
+        """Seconds left, from the mean time per port so far (once a port's solve has finished)."""
+        n = len(self._port_t)
+        if n < 2 or self.step == len(self.steps) - 1:
+            return None
+        per = (self._port_t[-1] - self._port_t[0]) / (n - 1)
+        left = per * (len(self.ports) - n + 1) - (time.perf_counter() - self._port_t[-1])
+        return max(left, 0.0)
+
+    def snapshot(self) -> dict:
+        return {"steps": self.steps, "step": self.step, "detail": self.detail,
+                "elapsed_s": round(time.perf_counter() - self.t0, 1), "eta_s": self.eta_s()}
+
+
 def is_automation_binary(exe: str) -> bool:
     """FastFieldSolvers' Windows FastHenry2.exe: a GUI program driven through COM Automation."""
     return os.name == "nt" and os.path.basename(exe).lower().startswith("fasthenry2")
 
 
-# Drives FastHenry2.exe through COM Automation: Run, poll IsRunning, Quit. Zc.mat appears next
-# to the input file. Exit code 0 = finished (Zc.mat is checked by the caller).
-_COM_SCRIPT = r"""param([string]$Inp, [double]$TimeoutS)
+# Drives FastHenry2.exe through COM Automation: Run, poll IsRunning, Quit. FastHenry's log is
+# forwarded to stdout through SetLogCallback (a small COM-visible class; if it cannot be
+# compiled the run goes on without a log). Creating $StopFile stops the run. Zc.mat appears
+# next to the input file. Exit code 0 = finished (Zc.mat is checked by the caller).
+_COM_SCRIPT = r"""param([string]$Inp, [string]$StopFile)
 $ErrorActionPreference = 'Stop'
 try { $fh = New-Object -ComObject FastHenry2.Document }
 catch { Write-Output "cannot create the FastHenry2.Document COM object: $_"; exit 3 }
 try {
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+[ComVisible(true), ClassInterface(ClassInterfaceType.AutoDispatch)]
+public class LoopvizFHLog {
+  public void log(string text, int color) { Console.Out.Write(text); Console.Out.Flush(); }
+}
+'@
+  [void]$fh.SetLogCallback((New-Object LoopvizFHLog), 'log')
+} catch { Write-Output "(no FastHenry log: $_)" }
+try {
   if (-not $fh.Run('"' + $Inp + '"')) { Write-Output 'FastHenry2 did not start a simulation'; exit 4 }
-  $t0 = Get-Date
   while ($fh.IsRunning()) {  # a method in the type library: as a property it reads $null
     Start-Sleep -Milliseconds 200
-    if (((Get-Date) - $t0).TotalSeconds -gt $TimeoutS) { $fh.Stop(); Write-Output 'timeout'; exit 5 }
+    if (Test-Path -LiteralPath $StopFile) { [void]$fh.Stop(); Write-Output 'stopped'; exit 6 }
   }
 } finally { [void]$fh.Quit() }
 exit 0
 """
 
 
-def _command(exe: str, work: str, timeout_s: float) -> list[str]:
+def _command(exe: str, work: str) -> list[str]:
     if not is_automation_binary(exe):
         return [exe, "loop.inp"]
     script = os.path.join(work, "run_fasthenry2.ps1")
     with open(script, "w", encoding="utf-8", newline="\r\n") as f:
         f.write(_COM_SCRIPT)
     return ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
-            "-Inp", os.path.join(work, "loop.inp"), "-TimeoutS", f"{timeout_s:g}"]
+            "-Inp", os.path.join(work, "loop.inp"), "-StopFile", os.path.join(work, "stop")]
 
 
-def run_model(model: FHModel, exe: str, timeout_s: float = 1800.0, keep_dir: str | None = None) -> RunOutput:
-    with tempfile.TemporaryDirectory(prefix="loopviz_fh_") as tmp:
+def _stop(p: subprocess.Popen, work: str, automation: bool) -> None:
+    """Stop a run. FastHenry2 is asked to stop through its script, so it does not keep running
+    unseen after the script is gone; anything else (or a script that does not react) is killed."""
+    if automation:
+        open(os.path.join(work, "stop"), "w").close()
+        try:
+            p.wait(15)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+    p.kill()
+    p.wait()
+
+
+def run_model(model: FHModel, exe: str, timeout_s: float = 1800.0, keep_dir: str | None = None,
+              progress: HFProgress | None = None, cancel: threading.Event | None = None) -> RunOutput:
+    """Run FastHenry on the model and read Zc.mat. The log is streamed into ``progress``;
+    setting ``cancel`` stops the run and raises HFCancelled."""
+    # FastHenry2 may still hold the folder for a moment after a stop: never fail on cleanup
+    with tempfile.TemporaryDirectory(prefix="loopviz_fh_", ignore_cleanup_errors=True) as tmp:
         work = keep_dir or tmp
         os.makedirs(work, exist_ok=True)
         inp = os.path.join(work, "loop.inp")
         with open(inp, "w", encoding="ascii", newline="\n") as f:
             f.write(model.to_inp())
-        cmd = _command(exe, work, timeout_s)
+        automation = is_automation_binary(exe)
+        cmd = _command(exe, work)
         t0 = time.perf_counter()
         try:
-            p = subprocess.run(cmd, cwd=work, capture_output=True, text=True, timeout=timeout_s + 60)
-        except subprocess.TimeoutExpired:
-            raise LoopError(f"FastHenry did not finish within {timeout_s:g} s") from None
+            p = subprocess.Popen(cmd, cwd=work, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 stdin=subprocess.DEVNULL)
         except OSError as e:
             raise LoopError(f"could not run FastHenry ({exe}): {e}") from None
+        chunks: list[str] = []
+
+        def read() -> None:  # chunks, not lines: GMRES iterations come without a newline
+            assert p.stdout is not None
+            while b := p.stdout.read1(4096):
+                t = b.decode("ascii", errors="replace").replace("\r", "")
+                chunks.append(t)
+                if progress is not None:
+                    progress.feed(t)
+
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        try:
+            while True:
+                try:
+                    p.wait(0.25)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                if cancel is not None and cancel.is_set():
+                    _stop(p, work, automation)
+                    raise HFCancelled("FastHenry run cancelled")
+                if time.perf_counter() - t0 > timeout_s:
+                    _stop(p, work, automation)
+                    raise LoopError(f"FastHenry did not finish within {timeout_s:g} s")
+        finally:
+            reader.join(5)
+            if p.stdout is not None:
+                p.stdout.close()
         dt = time.perf_counter() - t0
-        log = (p.stdout or "") + (p.stderr or "")
+        log = "".join(chunks)
         zc = os.path.join(work, "Zc.mat")
         if not os.path.exists(zc):
             tail = "\n".join(log.strip().splitlines()[-8:])
             hint = (" FastHenry2 rejected the model or failed; export it with `loopviz hf-export` and open "
-                    "it in FastHenry2 to see its messages." if is_automation_binary(exe) else "")
+                    "it in FastHenry2 to see its messages." if automation else "")
             raise LoopError(f"FastHenry produced no Zc.mat (exit code {p.returncode}):{hint}\n{tail}")
         with open(zc, encoding="ascii", errors="replace") as f:
             f_hz, z = parse_zc(f.read())[-1]
@@ -525,16 +656,27 @@ def _combine(z: np.ndarray) -> complex:
 
 
 def analyze_hf(board: Board, loops: list[LoopDefinition], hs: HFSettings | None = None,
-               settings: SolverSettings | None = None, keep_dir: str | None = None) -> HFResult:
-    """Run FastHenry on one loop, or on [on, off] (hot loop = on − off)."""
+               settings: SolverSettings | None = None, keep_dir: str | None = None,
+               on_progress: Callable[[dict], None] | None = None,
+               cancel: threading.Event | None = None) -> HFResult:
+    """Run FastHenry on one loop, or on [on, off] (hot loop = on − off).
+
+    ``on_progress`` receives ``HFProgress.snapshot()`` dicts as the run moves through its
+    steps; setting ``cancel`` stops FastHenry and raises HFCancelled."""
     hs = hs or HFSettings()
     exe = find_fasthenry(hs.executable)
     if not exe:
         raise LoopError("FastHenry not found: install it (FastFieldSolvers bundle on Windows, or build "
                         "fasthenry from source) and put it on PATH or set LOOPVIZ_FASTHENRY")
+    progress = HFProgress([lp.name for lp in loops], on_progress)
+    if on_progress:
+        on_progress(progress.snapshot())
     model = build_model(board, loops, hs, settings)
     r_dc = model.dc_resistance()
-    run = run_model(model, exe, hs.timeout_s, keep_dir)
+    if cancel is not None and cancel.is_set():
+        raise HFCancelled("FastHenry run cancelled")
+    progress.model_built(model.n_filaments)
+    run = run_model(model, exe, hs.timeout_s, keep_dir, progress, cancel)
     w = 2 * math.pi * run.freq_hz
     zl = _combine(run.z)
     rdc = r_dc[0, 0] if r_dc.shape[0] == 1 else r_dc[0, 0] + r_dc[1, 1] - r_dc[0, 1] - r_dc[1, 0]

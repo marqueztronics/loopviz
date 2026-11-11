@@ -7,6 +7,7 @@ import math
 import os
 import re
 import sys
+import time
 
 import numpy as np
 import pytest
@@ -80,31 +81,92 @@ def test_parse_zc():
         parse_zc("nothing here")
 
 
-def test_analyze_hf_with_fake_solver(boards, monkeypatch, tmp_path):
-    """The run/parse/combine path, with subprocess replaced by a fake that writes Zc.mat."""
-    calls = []
+# A stand-in for the FastHenry binary: prints a FastHenry-like log (GMRES iterations without a
+# newline, as the real one does) and writes Zc.mat for the number of ports in loop.inp.
+# With FAKE_FH_SLEEP set it hangs inside the "preconditioner", for the cancel test.
+FAKE_FH = r"""
+import os, sys, time
+inp = open("loop.inp").read()
+if not inp.startswith("* "):
+    sys.exit("not a loopviz model")
+n = inp.count(".external")
+out = sys.stdout
+out.write("Total number of filaments: 1234\nForming sparse matrix preconditioner..\n"); out.flush()
+time.sleep(float(os.environ.get("FAKE_FH_SLEEP", "0")))
+for k in range(n):
+    out.write(f"conductor {k} from node n0_1_1\nCalling gmres...\n1 2 3 ")
+    out.flush()
+    time.sleep(0.05)
+    out.write("4 5\n")
+out.write("All impedance matrices dumped to file Zc.mat\n")
+z1 = "Impedance matrix for frequency = 5e+07 1 x 1\n 0.002 +3.0e+00j\n"
+open("Zc.mat", "w").write(z1 if n == 1 else os.environ["FAKE_ZC2"])
+"""
 
-    def fake_run(cmd, cwd, **kw):
-        calls.append((cmd, cwd))
-        assert open(os.path.join(cwd, cmd[1])).read().startswith("* ")
-        with open(os.path.join(cwd, "Zc.mat"), "w") as f:
-            f.write(ZC)
 
-        class P:
-            returncode, stdout, stderr = 0, "ok", ""
-        return P()
+@pytest.fixture
+def fake_fasthenry(monkeypatch, tmp_path):
+    """FastHenry 'installed' (the Python interpreter stands in for the binary), running FAKE_FH."""
+    script = tmp_path / "fake_fasthenry.py"
+    script.write_text(FAKE_FH)
+    monkeypatch.setenv("LOOPVIZ_FASTHENRY", sys.executable)
+    monkeypatch.setenv("FAKE_ZC2", ZC)
+    monkeypatch.setattr(fh, "_command", lambda exe, work: [sys.executable, str(script)])
 
-    monkeypatch.setattr(fh.subprocess, "run", fake_run)
-    hs = HFSettings(cell_mm=0.5, executable=sys.executable)
-    r = analyze_hf(boards["buck_good"], [LD.parse(BUCK_LOOPS["on"], "on"), LD.parse(BUCK_LOOPS["off"], "off")], hs)
+
+def test_analyze_hf_with_fake_solver(boards, fake_fasthenry):
+    """The run/parse/combine path, with progress read from the streamed log."""
+    seen = []
+    hs = HFSettings(cell_mm=0.5)
+    r = analyze_hf(boards["buck_good"], [LD.parse(BUCK_LOOPS["on"], "on"), LD.parse(BUCK_LOOPS["off"], "off")], hs,
+                   on_progress=lambda p: seen.append((p["steps"][p["step"]], p["detail"])))
     w = 2 * math.pi * 5e7
-    assert r.kind == "switching" and len(calls) == 1
+    assert r.kind == "switching"
     assert r.l_nh == pytest.approx((5.4 - 0.1 - 2 * 3.1) / w * 1e9)
     assert r.m_nh == pytest.approx(3.1 / w * 1e9)
     assert r.port_l_nh[0] == pytest.approx(5.4 / w * 1e9)
     assert any("negative" in x for x in r.warnings)  # this made-up matrix has L_hot < 0
     j = r.to_json()
     assert j["mode"] == "fasthenry@5e+07Hz" and np.array(j["z_ohm"]).shape == (2, 2, 2)
+    steps = [s for s, _ in seen]
+    order = ["Build the model", "FastHenry setup", "Preconditioner", "Solve on-state port",
+             "Solve off-state port", "Read results"]
+    assert sorted(set(steps), key=steps.index) == order  # every step, in order
+    assert ("Solve off-state port", "GMRES iteration 5") in seen
+
+
+def test_progress_from_chunked_log():
+    """Log text can arrive in any pieces; iterations count up live, and the time left is
+    estimated once a port's solve has been timed."""
+    seen = []
+    p = fh.HFProgress(["on", "off"], lambda s: seen.append(s))
+    log = ("Total number of filaments: 99\nForming sparse matrix pre", "conditioner..\nconductor 0 from node a\n",
+           "Calling gmres...\n1 2 ", "3 4\nconductor 1 from node b\nCalling gmres...\n1 ")
+    for chunk in log:
+        p.feed(chunk)
+    assert [s["detail"] for s in seen if s["step"] == 3][-1] == "GMRES iteration 4"
+    assert p.steps[p.step] == "Solve off-state port" and p.detail == "GMRES iteration 1"
+    assert p.eta_s() is not None and seen[0]["eta_s"] is None
+    p.feed("2\nAll impedance matrices dumped to file Zc.mat\n")
+    assert p.steps[p.step] == "Read results" and p.eta_s() is None
+
+
+def test_cancel_stops_the_run(boards, fake_fasthenry, monkeypatch):
+    import threading
+    import time
+
+    monkeypatch.setenv("FAKE_FH_SLEEP", "60")
+    cancel = threading.Event()
+
+    def on_progress(p):
+        if p["steps"][p["step"]] == "Preconditioner":
+            cancel.set()
+
+    t0 = time.perf_counter()
+    with pytest.raises(fh.HFCancelled):
+        analyze_hf(boards["buck_good"], [LD.parse(BUCK_LOOPS["hot"])], HFSettings(cell_mm=0.5),
+                   on_progress=on_progress, cancel=cancel)
+    assert time.perf_counter() - t0 < 30
 
 
 def test_missing_fasthenry_is_a_clear_error(boards, monkeypatch):
@@ -127,23 +189,6 @@ def test_real_fasthenry_good_vs_bad(boards):
     assert single.l_nh == pytest.approx(g.l_nh, rel=0.1)  # direct hot loop vs on − off
 
 
-@pytest.fixture
-def fake_fasthenry(monkeypatch):
-    """FastHenry 'installed' (the Python interpreter stands in for the binary) and its run faked."""
-    def fake_run(cmd, cwd, **kw):
-        n = sum(ln.startswith(".external") for ln in open(os.path.join(cwd, cmd[1])))
-        z = "Impedance matrix for frequency = 5e+07 1 x 1\n 0.002 +3.0e+00j\n" if n == 1 else ZC
-        with open(os.path.join(cwd, "Zc.mat"), "w") as f:
-            f.write(z)
-
-        class P:
-            returncode, stdout, stderr = 0, "", ""
-        return P()
-
-    monkeypatch.setenv("LOOPVIZ_FASTHENRY", sys.executable)
-    monkeypatch.setattr(fh.subprocess, "run", fake_run)
-
-
 def test_server_hf_endpoint(synth_dir, fake_fasthenry):
     from fastapi.testclient import TestClient
 
@@ -153,8 +198,17 @@ def test_server_hf_endpoint(synth_dir, fake_fasthenry):
     assert c.get("/api/capabilities").json()["fasthenry"] == sys.executable
     r = c.post("/api/boards/a/hf", json={"loops": [{"pads": BUCK_LOOPS["hot"]}], "freq_hz": 5e7})
     assert r.status_code == 200, r.text
-    d = r.json()
+    jid = r.json()["job"]
+    for _ in range(300):
+        st = c.get(f"/api/hf/{jid}").json()
+        if st["state"] != "running":
+            break
+        time.sleep(0.1)
+    assert st["state"] == "done", st
+    assert st["progress"]["steps"][st["progress"]["step"]] == "Read results"
+    d = st["result"]
     assert d["kind"] == "loop" and d["l_nh"] == pytest.approx(3.0 / (2 * math.pi * 5e7) * 1e9)
+    assert c.get("/api/hf/nope").status_code == 404
     bad = c.post("/api/boards/a/hf", json={"loops": [{"pads": "Q1.D Q2.S"}]})
     assert bad.status_code == 422
 
@@ -183,7 +237,8 @@ def test_cli_hf_export_and_analyze_hf(synth_dir, tmp_path, fake_fasthenry):
 def test_fasthenry2_is_driven_through_automation(tmp_path):
     exe = r"C:\Program Files (x86)\FastFieldSolvers\FastHenry2\FastHenry2.exe"
     assert fh.is_automation_binary(exe) and not fh.is_automation_binary(r"C:\tools\fasthenry.exe")
-    cmd = fh._command(exe, str(tmp_path), 60)
-    assert cmd[0] == "powershell.exe" and cmd[-1] == "60"
+    cmd = fh._command(exe, str(tmp_path))
+    assert cmd[0] == "powershell.exe" and cmd[-2] == "-StopFile"
     script = (tmp_path / "run_fasthenry2.ps1").read_text()
     assert "FastHenry2.Document" in script and "IsRunning()" in script  # a method, not a property
+    assert "SetLogCallback" in script and "Stop()" in script

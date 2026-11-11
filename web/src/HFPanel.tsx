@@ -1,8 +1,8 @@
 // FastHenry (high-frequency) impedance of the current loop or hot loop, on request.
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api } from './api'
-import type { HFResultJ } from './types'
+import type { HFProgressJ, HFResultJ } from './types'
 
 interface Props {
   boardId: string
@@ -18,28 +18,72 @@ interface Props {
 export function HFPanel(p: Props) {
   const [freqMHz, setFreqMHz] = useState('50')
   const [cell, setCell] = useState('1')
-  const [running, setRunning] = useState(false)
+  const [job, setJob] = useState<string | null>(null)
+  const [progress, setProgress] = useState<HFProgressJ | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const jobRef = useRef<string | null>(null) // for the unmount cleanup
   const switching = p.loops.length === 2
+  const running = job !== null
+
+  // poll the running job once a second; it reports which FastHenry step is running
+  useEffect(() => {
+    if (!job) return
+    let stop = false
+    const tick = async () => {
+      try {
+        const j = await api.hfJob(job)
+        if (stop) return
+        setProgress(j.progress)
+        if (j.state === 'running') return
+        if (j.state === 'done' && j.result) p.setHf(j.result)
+        if (j.state === 'error') setError(j.error)
+        setJob(null)
+      } catch (e) {
+        if (!stop) {
+          setError(String(e instanceof Error ? e.message : e))
+          setJob(null)
+        }
+      }
+    }
+    const t = window.setInterval(tick, 1000)
+    tick()
+    return () => {
+      stop = true
+      window.clearInterval(t)
+    }
+  }, [job]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // a run nobody is watching any more (loop edited, board closed) is cancelled
+  useEffect(() => {
+    jobRef.current = job
+  }, [job])
+  useEffect(
+    () => () => {
+      if (jobRef.current) api.cancelHF(jobRef.current).catch(() => {})
+    },
+    [],
+  )
 
   const run = async () => {
-    setRunning(true)
     setError(null)
+    setProgress(null)
     try {
       const names = switching ? ['on', 'off'] : ['loop']
-      const r = await api.solveHF(
+      const { job } = await api.startHF(
         p.boardId,
         p.loops.map((pads, i) => ({ pads, name: names[i] })),
         (Number(freqMHz) || 50) * 1e6,
         Number(cell) || 1,
         p.settings,
       )
-      p.setHf(r)
+      setJob(job)
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e))
-    } finally {
-      setRunning(false)
     }
+  }
+
+  const cancel = () => {
+    if (job) api.cancelHF(job).catch(() => {})
   }
 
   const r = p.hf
@@ -68,7 +112,7 @@ export function HFPanel(p: Props) {
           {running ? 'Running FastHenry…' : 'Run FastHenry'}
         </button>
       </div>
-      {running && <div className="muted small">This can take from seconds to several minutes.</div>}
+      {running && <HFProgressView progress={progress} onCancel={cancel} />}
       {error && <div className="err small">{error}</div>}
       {r && (
         <>
@@ -132,5 +176,41 @@ export function HFPanel(p: Props) {
         </>
       )}
     </section>
+  )
+}
+
+function clock(s: number): string {
+  const t = Math.max(0, Math.round(s))
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, '0')}`
+}
+
+/** One segment per FastHenry step: done, running (animated) or to come. FastHenry reports
+ *  which step it is in, not a percentage, so the running step has no fill level. */
+function HFProgressView({ progress, onCancel }: { progress: HFProgressJ | null; onCancel: () => void }) {
+  const steps = progress?.steps ?? ['Starting']
+  const k = progress?.step ?? 0
+  const eta = progress?.eta_s
+  return (
+    <div className="hf-progress" role="status" aria-live="polite">
+      <div className="hf-bar" aria-hidden>
+        {steps.map((s, i) => (
+          <div key={s} className={'hf-seg' + (i < k ? ' done' : i === k ? ' now' : '')} title={s} />
+        ))}
+      </div>
+      <div className="hf-line">
+        <span>
+          Step {k + 1} of {steps.length}: <b>{steps[k]}</b>
+        </span>
+        <span className="muted">{progress ? clock(progress.elapsed_s) : '0:00'} elapsed</span>
+      </div>
+      <div className="hf-line small">
+        <span className="muted">{progress?.detail || ' '}</span>
+        {eta != null && <span className="muted">about {clock(eta)} left</span>}
+      </div>
+      <div className="row">
+        <span className="muted small">Runs take seconds on small loops and can take 15+ minutes on large boards.</span>
+        <button onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
   )
 }
