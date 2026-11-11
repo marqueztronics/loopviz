@@ -159,3 +159,8 @@ cd web && npm run dev  # UI with hot reload, proxies /api to `loopviz serve` on 
 
 Zones must be filled in the board file (KiCad: press **B**, then save); unfilled zones are
 reported as warnings and ignored.
+
+## License
+
+MIT — see [LICENSE](LICENSE). FastHenry, when used, is a separate program with its own
+license; loopviz only runs it and includes none of its code.

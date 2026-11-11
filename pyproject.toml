@@ -8,7 +8,9 @@ version = "0.1.0.dev0"
 description = "PCB current-loop visualizer: DC current spreading, loop area and loop-inductance estimates for power hot loops"
 readme = "README.md"
 requires-python = ">=3.11"
-authors = [{ name = "Leonardo" }]
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Leonardo Marquez" }]
 dependencies = [
     "numpy>=1.26",
     "scipy>=1.11",
