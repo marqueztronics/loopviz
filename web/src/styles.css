@@ -435,14 +435,33 @@ select.narrow {
   width: 100%;
   max-width: 560px;
 }
-.home-title {
-  font-size: 34px;
-  letter-spacing: -0.01em;
+/* Logo: the favicon plus the name, "viz" in the icon's cool-to-hot gradient */
+.home-logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin: 0;
+  font-size: 46px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1;
+}
+.home-logo img {
+  width: 60px;
+  height: 60px;
+}
+.home-logo-viz {
+  background: linear-gradient(45deg, #00ffd0, #ffc640 55%, #ff4d3d);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
 }
 .home-sub {
-  margin: 2px 0 14px;
+  margin: 8px 0 22px;
   color: var(--accent);
   font-size: 14px;
+  text-align: center;
 }
 .home-text {
   font-size: 14px;

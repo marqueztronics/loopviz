@@ -47,7 +47,12 @@ export function Home({ loading, error, onFile }: Props) {
   return (
     <div className="home">
       <main className="home-card">
-        <h1 className="home-title">loopviz</h1>
+        <h1 className="home-logo" aria-label="loopviz">
+          <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" />
+          <span aria-hidden="true">
+            loop<span className="home-logo-viz">viz</span>
+          </span>
+        </h1>
         <p className="home-sub">PCB current-loop visualizer</p>
         <p className="home-text">
           See how current spreads through the copper of a loop you pick, and get its area and an estimated inductance.
