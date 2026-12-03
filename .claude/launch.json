@@ -4,14 +4,31 @@
     {
       "name": "loopviz",
       "runtimeExecutable": ".venv/Scripts/loopviz.exe",
-      "runtimeArgs": ["serve", "--no-open"],
+      "runtimeArgs": [
+        "serve",
+        "--no-open"
+      ],
       "port": 8765
     },
     {
       "name": "loopviz-dev",
       "runtimeExecutable": ".venv/Scripts/loopviz.exe",
-      "runtimeArgs": ["serve", "--no-open", "--port", "8766"],
+      "runtimeArgs": [
+        "serve",
+        "--no-open",
+        "--port",
+        "8766"
+      ],
       "port": 8766
+    },
+    {
+      "name": "loopviz-pages",
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": [
+        "scripts/serve_pages.py",
+        "8770"
+      ],
+      "port": 8770
     }
   ]
 }

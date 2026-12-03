@@ -1,7 +1,7 @@
 // FastHenry (high-frequency) impedance of the current loop or hot loop, on request.
 
 import { useEffect, useRef, useState } from 'react'
-import { api } from './api'
+import { api, IN_BROWSER } from './api'
 import type { HFProgressJ, HFResultJ } from './types'
 
 interface Props {
@@ -89,6 +89,22 @@ export function HFPanel(p: Props) {
   const r = p.hf
   const total = r ? r.l_nh + p.pkgL : 0
   const dcTotal = p.dcL + p.pkgL
+  if (IN_BROWSER)
+    return (
+      <section className="results">
+        <h2>
+          High frequency <span className="tag">FastHenry</span>
+        </h2>
+        <div className="muted small">
+          The high-frequency loop impedance (FastHenry, with skin and proximity effect) needs the local version of
+          loopviz, which runs FastHenry on your computer. See the{' '}
+          <a href="https://github.com/marqueztronics/loopviz#quick-start" target="_blank" rel="noreferrer">
+            quick start
+          </a>
+          .
+        </div>
+      </section>
+    )
   return (
     <section className="results">
       <h2>

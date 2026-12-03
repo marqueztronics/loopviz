@@ -546,3 +546,15 @@ select.narrow {
   justify-content: space-between;
   align-items: center;
 }
+
+/* home page, browser-only build */
+.home-examples {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+.home-engine {
+  margin-top: 8px;
+}

@@ -45,6 +45,11 @@ cd web && npx prettier --check src        # UI formatting (config in web/.pretti
 * Tests that need KiCad (`kicad-cli`) or FastHenry are skipped when those are not installed.
   If you have them, run the tests with them installed too.
 * The built UI (`src/loopviz/server/static/`) is not committed; `npm run build` writes it.
+* The web version (GitHub Pages) runs the same Python code in the browser with Pyodide, through
+  `loopviz.server.core` (shared with the FastAPI server) and `web/src/pyodide.worker.ts`. Code
+  used by the UI must therefore run in Pyodide: only numpy, scipy, shapely and Pillow, no
+  threads or subprocesses, and 32-bit WebAssembly (use `np.intp` for index arrays, not
+  `np.int64`). Check it with `npm run build:pages` and `python scripts/serve_pages.py`.
 
 ## Project layout
 
@@ -56,11 +61,12 @@ src/loopviz/
   loop/            loop path, area, inductance, switching (hot loop)
   hf/              FastHenry export, runner and result parsing
   report/          JSON and PNG reports, compare
-  server/          FastAPI backend for the UI
+  server/          FastAPI backend for the UI; core.py is shared with the web version
   synth/           synthetic test boards
   assumptions.py   solver defaults and the assumption texts shown with every result
   cli.py           loopviz serve | analyze | compare | hf-export | synth
-web/src/           React + TypeScript UI (canvas board view)
+web/src/           React + TypeScript UI (canvas board view); pyodide.worker.ts for the web version
+scripts/           web version build and local preview
 tests/             pytest suite
 examples/boards/   synthetic boards (regenerate with `loopviz synth examples/boards`)
 docs/              how it works, screenshots

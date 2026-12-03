@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { api } from './api'
+import { api, engine } from './api'
 import { BoardView, layerColor, type Hit, type OverlayPath } from './BoardView'
 import { colorize, decodeResult, ramp, type DecodedLayer, type Palette, type ScaleMode } from './heatmap'
 import { fmtJ } from './format'
@@ -85,6 +85,8 @@ export default function App() {
   const sidePin = pins.find((x) => x.id === sideBySide) ?? null
   const [fasthenry, setFasthenry] = useState<string | null | undefined>(undefined)
   const [hf, setHf] = useState<HFResultJ | null>(null)
+  // browser-only build: start downloading Python and loopviz while the visitor picks a board
+  useEffect(() => engine.start(), [])
   useEffect(() => {
     api
       .capabilities()

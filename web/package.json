@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "build:pages": "tsc -b && vite build --mode pages && python ../scripts/pack_web.py dist-pages",
+    "preview:pages": "vite preview --mode pages --outDir dist-pages --port 8770"
   },
   "dependencies": {
     "react": "^19.1.0",

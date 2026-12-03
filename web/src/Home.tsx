@@ -1,6 +1,13 @@
 // Start page: the user opens a KiCad board before anything else is shown.
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { engine, IN_BROWSER, type EngineStatus } from './api'
+
+// synthetic example boards shipped with the browser build (examples/boards in the repo)
+const EXAMPLES = [
+  { name: 'buck_good', text: 'buck converter, tight layout' },
+  { name: 'buck_bad', text: 'the same, loose layout' },
+]
 
 interface Props {
   loading: boolean
@@ -11,6 +18,21 @@ interface Props {
 export function Home({ loading, error, onFile }: Props) {
   const [over, setOver] = useState(false)
   const [localError, setLocalError] = useState<string | null>(null)
+  const [eng, setEng] = useState<EngineStatus>(engine.status())
+  useEffect(() => {
+    setEng(engine.status())
+    return engine.subscribe(setEng)
+  }, [])
+
+  const openExample = async (name: string) => {
+    try {
+      const r = await fetch(`${import.meta.env.BASE_URL}examples/${name}.kicad_pcb`)
+      if (!r.ok) throw new Error(`${r.status} ${r.statusText}`)
+      onFile(new File([await r.blob()], `${name}.kicad_pcb`))
+    } catch (e) {
+      setLocalError(`could not load the example ${name}: ${e instanceof Error ? e.message : e}`)
+    }
+  }
 
   const take = (f: File | undefined) => {
     if (!f) return
@@ -56,7 +78,11 @@ export function Home({ loading, error, onFile }: Props) {
             }}
           />
           {loading ? (
-            <span className="drop-main">Loading board…</span>
+            <span className="drop-main">
+              {IN_BROWSER && eng.state === 'loading'
+                ? 'Starting the solver, then loading the board…'
+                : 'Loading board…'}
+            </span>
           ) : (
             <>
               <span className="drop-main">Drop a .kicad_pcb file here</span>
@@ -66,12 +92,31 @@ export function Home({ loading, error, onFile }: Props) {
             </>
           )}
         </label>
+        {IN_BROWSER && (
+          <div className="home-examples small">
+            <span className="muted">No board at hand? Try an example:</span>
+            {EXAMPLES.map((x) => (
+              <button key={x.name} disabled={loading} title={x.text} onClick={() => openExample(x.name)}>
+                {x.name}
+              </button>
+            ))}
+          </div>
+        )}
+        {IN_BROWSER && eng.state !== 'ready' && (
+          <div className={'small home-engine ' + (eng.state === 'failed' ? 'err' : 'muted')}>
+            {eng.state === 'failed'
+              ? eng.text
+              : `${eng.text || 'Starting…'} The first visit downloads about 32 MB; your browser keeps it for next time.`}
+          </div>
+        )}
         {(localError || error) && <div className="err home-err">{localError || error}</div>}
 
         <ul className="home-notes muted small">
           <li>KiCad 6 to 10 boards. Refill zones (B) in KiCad before saving: loopviz reads the stored fills.</li>
           <li>
-            Runs on this computer: the file goes only to the loopviz server you started (localhost), nowhere else.
+            {IN_BROWSER
+              ? 'Runs in your browser: loopviz is Python code running here (Pyodide). Your board is not uploaded anywhere.'
+              : 'Runs on this computer: the file goes only to the loopviz server you started (localhost), nowhere else.'}
           </li>
           <li>Every number is an estimate with its assumptions listed next to it, not a field-solver result.</li>
         </ul>

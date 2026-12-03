@@ -7,6 +7,9 @@ inductance. Built for comparing layouts.
 
 ![A buck converter's hot loop: current density heatmap, current arrows, on-state (blue) and off-state (green) paths, and the hot-loop inductance and area](docs/img/hot-loop.png)
 
+**Try it in your browser: [marqueztronics.github.io/loopviz](https://marqueztronics.github.io/loopviz/)**.
+Nothing to install, and your board is not uploaded: loopviz's Python code runs in the browser.
+
 > **Every number is an estimate.** loopviz is a layout-comparison aid, not a field solver.
 > Assumptions are listed next to every result in the UI and in every report.
 > See [how it works and its limits](docs/how-it-works.md).
@@ -28,8 +31,8 @@ inductance. Built for comparing layouts.
 * **High frequency (optional):** loop impedance at the switching edge frequency with
   [FastHenry](https://www.fastfieldsolvers.com/), including skin and proximity effect.
 * **Command line** for JSON + PNG reports and comparisons.
-* **Local:** the UI runs in your browser, served from your own computer. Boards are not
-  uploaded anywhere else.
+* **Private:** in the [web version](#web-version) the solver runs in your browser; locally it
+  runs on your computer. Either way, boards are not uploaded anywhere.
 
 ## Quick start
 
@@ -120,6 +123,29 @@ loop, or both states of a switching loop, at a chosen frequency (default 50 MHz)
   (read from its log, so there is no percentage), the elapsed time, and the time left once
   it can be estimated; **Cancel** stops the run.
 * `loopviz hf-export ... -o loop.inp` writes the FastHenry model without running it.
+
+## Web version
+
+[marqueztronics.github.io/loopviz](https://marqueztronics.github.io/loopviz/) is the same UI as
+a static site on GitHub Pages. The Python code runs in your browser with
+[Pyodide](https://pyodide.org) (Python compiled to WebAssembly), in a background worker. So there
+is no server, and your board never leaves your computer.
+
+* **First visit:** the browser downloads Python with numpy, scipy, shapely and Pillow (about
+  32 MB, from the jsDelivr CDN) and keeps them for next time. Startup takes a few seconds; the
+  home page shows the progress and offers the two example boards.
+* **Speed:** solves take about twice as long as in the local version: a few seconds for a loop
+  on the examples or on a 4-layer motherboard.
+* **Not in the web version:** FastHenry (it is a separate program; use the local version) and the
+  command line.
+
+Every push to `main` rebuilds and publishes the site
+([`.github/workflows/pages.yml`](.github/workflows/pages.yml)). To build and try it locally:
+
+```bash
+cd web && npm run build:pages && cd ..     # writes web/dist-pages (needs `python` on PATH)
+python scripts/serve_pages.py               # http://127.0.0.1:8770/loopviz/
+```
 
 ## Command line
 

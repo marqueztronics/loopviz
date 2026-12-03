@@ -15,3 +15,4 @@ out/
 *.kicad_prl
 fp-info-cache
 boards/private/
+web/dist-pages/
