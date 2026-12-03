@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- loopviz: a current loop through a capacitor, cool (cyan, the UI accent) to hot
+       (orange/red), with the current's direction. Background: the app's background colour. -->
+  <defs>
+    <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="15" y1="52" x2="55" y2="12">
+      <stop offset="0" stop-color="#00ffd0"/>
+      <stop offset="0.55" stop-color="#ffc640"/>
+      <stop offset="1" stop-color="#ff4d3d"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#0b0e11"/>
+  <g fill="none" stroke="url(#g)" stroke-width="7">
+    <path d="M33 15H26a8 8 0 0 0-8 8v4.5"/>
+    <path d="M18 36.5V41a8 8 0 0 0 8 8h17a8 8 0 0 0 8-8V23a8 8 0 0 0-8-8h-0.5"/>
+    <path d="M10.5 28h15M10.5 36h15" stroke-width="4"/>
+  </g>
+  <path d="M45 6v18L34.5 15z" fill="#ff4d3d"/>
+</svg>
