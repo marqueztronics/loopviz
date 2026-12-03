@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import tempfile
 import threading
 import time
 import uuid
@@ -16,13 +15,10 @@ from pydantic import BaseModel
 
 from loopviz.assumptions import SolverSettings
 from loopviz.io.base import load_board
-from loopviz.loop.analysis import analyze
-from loopviz.loop.switching import analyze_switching
 from loopviz.model.board import Board
 from loopviz.model.loop import LoopDefinition
-from loopviz.server.results import solution_to_json, switching_to_json
-from loopviz.server.serialize import board_to_json
-from loopviz.solver.dc import LoopError, loop_setup, solve_loop
+from loopviz.server.core import ApiError, Session
+from loopviz.solver.dc import LoopError, loop_setup
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -61,87 +57,47 @@ class HFRequest(BaseModel):
 def create_app(initial_boards: list[str | Path] | None = None) -> FastAPI:
     app = FastAPI(title="loopviz", version="0.1")
     app.add_middleware(GZipMiddleware, minimum_size=2048)  # board JSON compresses ~5x
-    boards: dict[str, Board] = {}
-    cache: dict[str, dict] = {}
-
-    def _add(board: Board) -> str:
-        bid = chr(ord("a") + len(boards))
-        boards[bid] = board
-        return bid
+    session = Session()
 
     for p in initial_boards or []:
-        _add(load_board(p))
+        session.add(load_board(p))
+
+    def call(fn, *args):
+        try:
+            return fn(*args)
+        except ApiError as e:
+            raise HTTPException(e.status, e.detail) from e
 
     def _get(bid: str) -> Board:
-        if bid not in boards:
-            raise HTTPException(404, f"no board '{bid}'")
-        return boards[bid]
+        return call(session.get, bid)
 
     @app.get("/api/boards")
     def list_boards() -> list[dict]:
-        return [{"id": k, "source": Path(b.source).name, "warnings": len(b.warnings)} for k, b in boards.items()]
+        return session.list_boards()
 
     @app.get("/api/boards/{bid}")
     def get_board(bid: str) -> dict:
-        if bid not in cache:
-            cache[bid] = board_to_json(_get(bid), bid)
-        return cache[bid]
+        return call(session.board_json, bid)
 
     @app.post("/api/boards")
     async def upload_board(request: Request, filename: str = "upload.kicad_pcb") -> dict:
         """Upload a board as the raw request body (keeps us free of multipart deps)."""
-        data = await request.body()
-        suffix = Path(filename).suffix or ".kicad_pcb"
-        with tempfile.TemporaryDirectory() as td:
-            p = Path(td) / ("board" + suffix)
-            p.write_bytes(data)
-            try:
-                board = load_board(p)
-            except Exception as e:  # report parser problems to the UI instead of a 500
-                raise HTTPException(400, f"could not load {filename}: {e}") from e
-        board.source = filename
-        return {"id": _add(board)}
+        return call(session.upload, await request.body(), filename)
 
     @app.post("/api/boards/{bid}/loop/validate")
     def validate_loop(bid: str, req: LoopRequest) -> dict:
-        board = _get(bid)
-        try:
-            loop = LoopDefinition.parse(req.pads, req.name)
-        except ValueError as e:
-            return {"ok": False, "segments": [], "error": str(e)}
-        segs = loop.segments(board)
-        return {
-            "ok": all(s.kind != "invalid" for s in segs),
-            "pads": loop.to_text(),
-            "segments": [
-                {"index": s.index, "kind": s.kind, "net": s.net, "refs": list(s.refs), "problem": s.problem}
-                for s in segs
-            ],
-        }
+        return call(session.validate_loop, bid, req.pads, req.name)
 
     @app.post("/api/boards/{bid}/solve")
     def solve(bid: str, req: SolveRequest) -> dict:
         """DC current-spreading solve of a loop plus its path, area and inductance estimate
         (synchronous; a few seconds on typical boards)."""
-        board = _get(bid)
-        try:
-            loop = LoopDefinition.from_json({"name": req.name, "pads": req.pads, "components": req.components})
-            res = solve_loop(board, loop, SolverSettings.from_json(req.settings))
-        except (LoopError, ValueError) as e:
-            raise HTTPException(422, str(e)) from e
-        return solution_to_json(res, analyze(res, board))
+        return call(session.solve, bid, req.model_dump())
 
     @app.post("/api/boards/{bid}/solve_switching")
     def solve_switching(bid: str, req: SwitchingRequest) -> dict:
         """On-state and off-state loops on one network; the hot loop is their difference."""
-        board = _get(bid)
-        try:
-            on = LoopDefinition.from_json(req.on.model_dump())
-            off = LoopDefinition.from_json(req.off.model_dump())
-            sw = analyze_switching(board, on, off, SolverSettings.from_json(req.settings))
-        except (LoopError, ValueError) as e:
-            raise HTTPException(422, str(e)) from e
-        return switching_to_json(sw)
+        return call(session.solve_switching, bid, req.model_dump())
 
     @app.get("/api/capabilities")
     def capabilities() -> dict:

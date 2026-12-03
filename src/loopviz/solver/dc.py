@@ -117,12 +117,14 @@ def solve_network(
     def residual(x: np.ndarray) -> float:
         return float(np.abs(G @ x - rhs).max() / max(total_inj, 1e-30))
 
-    if n <= direct_max:
-        x = spsolve(Gs.tocsc(), rhs * scale)
-        method = "direct (SuperLU)"
-    else:
+    try:
         import pyamg
-
+    except ImportError:  # e.g. in the browser (Pyodide has no pyamg): direct solve, slower on huge grids
+        pyamg = None
+    if n <= direct_max or pyamg is None:
+        x = spsolve(Gs.tocsc(), rhs * scale)
+        method = "direct (SuperLU)" if n <= direct_max else "direct (SuperLU; pyamg not available)"
+    else:
         ml = pyamg.smoothed_aggregation_solver(Gs, symmetry="symmetric", max_coarse=500)
         x = ml.solve(rhs * scale, tol=1e-11, accel="cg", maxiter=400)
         method = "AMG-preconditioned CG (pyamg)"

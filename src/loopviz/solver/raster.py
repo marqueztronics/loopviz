@@ -98,9 +98,10 @@ def coverage(geom: BaseGeometry, grid: Grid, supersample: int = 4) -> np.ndarray
     x0, y0, x1, y1 = x0[nz], y0[nz], x1[nz], y1[nz]
     ymin = np.minimum(y0, y1)
     ymax = np.maximum(y0, y1)
-    # rows whose centre r + 0.5 lies in [ymin, ymax)  (half-open: vertices counted once)
-    r_start = np.clip(np.ceil(ymin - 0.5), 0, H).astype(np.int64)
-    r_end = np.clip(np.ceil(ymax - 0.5), 0, H).astype(np.int64)
+    # rows whose centre r + 0.5 lies in [ymin, ymax)  (half-open: vertices counted once).
+    # np.intp, not int64: np.repeat needs native index counts (32-bit in WebAssembly)
+    r_start = np.clip(np.ceil(ymin - 0.5), 0, H).astype(np.intp)
+    r_end = np.clip(np.ceil(ymax - 0.5), 0, H).astype(np.intp)
     counts = r_end - r_start
     keep = counts > 0
     if not keep.any():
