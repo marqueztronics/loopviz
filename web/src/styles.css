@@ -426,14 +426,31 @@ select.narrow {
   z-index: 50;
   background: var(--bg);
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
   padding: 24px 16px;
   overflow-y: auto;
 }
+/* auto margins centre the card; unlike justify-content: center, nothing is cut off when
+   the page is taller than the window */
 .home-card {
   width: 100%;
   max-width: 560px;
+  margin: auto 0;
+}
+.home-github {
+  display: flex;
+  justify-content: center;
+  margin-top: 22px;
+}
+.home-github a {
+  display: block;
+  color: var(--muted);
+  line-height: 0;
+}
+.home-github a:hover,
+.home-github a:focus-visible {
+  color: var(--text);
 }
 /* Logo: the favicon plus the name, "viz" in the icon's cool-to-hot gradient */
 .home-logo {
