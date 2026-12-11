@@ -117,9 +117,10 @@ loop, or both states of a switching loop, at a chosen frequency (default 50 MHz)
   loopviz drives its `FastHenry2.exe` through COM Automation via Windows PowerShell, with
   nothing else to install. **Elsewhere:** build `fasthenry` from source. loopviz looks on
   `PATH`, in the FastFieldSolvers install folder, or at `$LOOPVIZ_FASTHENRY`.
-* **Run time:** about 25 s per run on the example boards at the default 1 mm mesh; a loop on a
-  real multilayer board took about 17 min. A 0.5 mm mesh is about 20× slower and changed L
-  by under 10 % on the examples. While it runs, the panel shows which step FastHenry is in
+* **Run time:** about 15 s per run on the example boards at the default 1 mm mesh. A switching
+  loop on a small 4-layer buck board with ground on every layer took about 13 min at 1 mm and
+  under 3 min at 1.5 mm. A 0.5 mm mesh is about 20× slower and changed L by under 10 % on the
+  examples. Very coarse meshes can fail on fine-pitch pads (the error names the pad). While it runs, the panel shows which step FastHenry is in
   (read from its log, so there is no percentage), the elapsed time, and the time left once
   it can be estimated; **Cancel** stops the run.
 * `loopviz hf-export ... -o loop.inp` writes the FastHenry model without running it.

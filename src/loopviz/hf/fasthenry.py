@@ -274,6 +274,21 @@ def build_model(board: Board, loops: list[LoopDefinition], hs: HFSettings | None
     return model
 
 
+def _no_cell_message(ls, net: Network, sid: int, h: float) -> str:
+    """Why a port's terminal has no node in the HF model, naming its pads."""
+    key = next((k for k, v in net.terminals.items() if v == sid), None)
+    pads = next((t.pads for t in ls.all_terms if t.key == key), [])
+    names = ", ".join(sorted({p.id for p in pads})) or "a port pad"
+    g = net.grid
+    inside = [p for p in pads if 0 <= g.cell_of(p.x, p.y)[0] < g.ny and 0 <= g.cell_of(p.x, p.y)[1] < g.nx]
+    if pads and not inside:
+        return f"{names}: outside the HF model's window"
+    small = min((min(p.size) for p in pads), default=0.0)
+    return (f"{names}: no copper cell of its own in the {h:g} mm HF mesh. The pad ({small:g} mm wide) is "
+            f"smaller than a cell, and the cell under it went to a neighbouring net's copper. "
+            f"Use a smaller HF cell size.")
+
+
 def _model_from_network(board, loops, ls, net: Network, hs: HFSettings, s: SolverSettings) -> FHModel:
     warnings = list(net.warnings)
     grid = net.grid
@@ -390,8 +405,7 @@ def _model_from_network(board, loops, ls, net: Network, hs: HFSettings, s: Solve
     for k, (to, fr) in enumerate(port_terms):
         a, b = members.get(find(to)), members.get(find(fr))
         if not a or not b:
-            raise LoopError("a port terminal has no copper in the HF model (pad outside the window or not on "
-                            "any loop net layer)")
+            raise LoopError(_no_cell_message(ls, net, to if not a else fr, h))
         name = loops[k].name or f"port{k + 1}"
         ports.append((a[0], b[0], re.sub(r"\W+", "_", name)))
     title = " / ".join(f"{lp.name}: {lp.to_text()}" for lp in loops)
@@ -509,7 +523,7 @@ def is_automation_binary(exe: str) -> bool:
 # forwarded to stdout through SetLogCallback (a small COM-visible class; if it cannot be
 # compiled the run goes on without a log). Creating $StopFile stops the run. Zc.mat appears
 # next to the input file. Exit code 0 = finished (Zc.mat is checked by the caller).
-_COM_SCRIPT = r"""param([string]$Inp, [string]$StopFile)
+_COM_SCRIPT = r"""param([string]$Inp, [string]$StopFile, [string]$Options)
 $ErrorActionPreference = 'Stop'
 try { $fh = New-Object -ComObject FastHenry2.Document }
 catch { Write-Output "cannot create the FastHenry2.Document COM object: $_"; exit 3 }
@@ -525,7 +539,7 @@ public class LoopvizFHLog {
   [void]$fh.SetLogCallback((New-Object LoopvizFHLog), 'log')
 } catch { Write-Output "(no FastHenry log: $_)" }
 try {
-  if (-not $fh.Run('"' + $Inp + '"')) { Write-Output 'FastHenry2 did not start a simulation'; exit 4 }
+  if (-not $fh.Run('"' + $Inp + '" ' + $Options)) { Write-Output 'FastHenry2 did not start a simulation'; exit 4 }
   while ($fh.IsRunning()) {  # a method in the type library: as a property it reads $null
     Start-Sleep -Milliseconds 200
     if (Test-Path -LiteralPath $StopFile) { [void]$fh.Stop(); Write-Output 'stopped'; exit 6 }
@@ -535,14 +549,22 @@ exit 0
 """
 
 
+# FastHenry options. "-p seg" (a preconditioner per segment) instead of the default sparse
+# preconditioner: identical results, and forming the default one grows so fast with the number of
+# filaments that on board-sized models it took most of the run (a 4-layer buck at 1.5 mm with 23k
+# filaments: over 30 min with the default, 155 s with seg; the examples at 1 mm: 20 s -> 9 s).
+FH_OPTIONS = ["-p", "seg"]
+
+
 def _command(exe: str, work: str) -> list[str]:
     if not is_automation_binary(exe):
-        return [exe, "loop.inp"]
+        return [exe, "loop.inp", *FH_OPTIONS]
     script = os.path.join(work, "run_fasthenry2.ps1")
     with open(script, "w", encoding="utf-8", newline="\r\n") as f:
         f.write(_COM_SCRIPT)
     return ["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script,
-            "-Inp", os.path.join(work, "loop.inp"), "-StopFile", os.path.join(work, "stop")]
+            "-Inp", os.path.join(work, "loop.inp"), "-StopFile", os.path.join(work, "stop"),
+            "-Options", " ".join(FH_OPTIONS)]
 
 
 def _stop(p: subprocess.Popen, work: str, automation: bool) -> None:

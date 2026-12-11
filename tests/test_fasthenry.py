@@ -16,7 +16,7 @@ from loopviz.assumptions import SolverSettings
 from loopviz.hf import fasthenry as fh
 from loopviz.hf.fasthenry import HFSettings, analyze_hf, build_model, find_fasthenry, parse_zc
 from loopviz.model.loop import LoopDefinition as LD
-from loopviz.solver.dc import solve_loop
+from loopviz.solver.dc import LoopError, solve_loop
 from loopviz.synth.boards import BUCK_LOOPS
 
 HAVE_FH = find_fasthenry() is not None
@@ -44,6 +44,13 @@ def test_two_port_hot_combination_is_the_hot_loop(boards):
     direct = build_model(b, [LD.parse(BUCK_LOOPS["hot"])], hs).dc_resistance()[0, 0]
     assert R[0, 0] + R[1, 1] - 2 * R[0, 1] == pytest.approx(direct, rel=0.02)
     assert [p[2] for p in sw.ports] == ["on", "off"]
+
+
+def test_pad_smaller_than_the_cell_is_named(boards):
+    # a cell much coarser than the pads: a port pad's only cell goes to a neighbouring net
+    loops = [LD.parse(BUCK_LOOPS["on"], "on"), LD.parse(BUCK_LOOPS["off"], "off")]
+    with pytest.raises(LoopError, match=r"Q2\.D: no copper cell of its own in the 3 mm HF mesh.*smaller HF cell"):
+        build_model(boards["buck_good"], loops, HFSettings(cell_mm=3.0))
 
 
 def test_inp_is_consistent(boards):
@@ -238,7 +245,9 @@ def test_fasthenry2_is_driven_through_automation(tmp_path):
     exe = r"C:\Program Files (x86)\FastFieldSolvers\FastHenry2\FastHenry2.exe"
     assert fh.is_automation_binary(exe) and not fh.is_automation_binary(r"C:\tools\fasthenry.exe")
     cmd = fh._command(exe, str(tmp_path))
-    assert cmd[0] == "powershell.exe" and cmd[-2] == "-StopFile"
+    assert cmd[0] == "powershell.exe" and cmd[cmd.index("-StopFile") + 1].endswith("stop")
+    assert cmd[cmd.index("-Options") + 1] == "-p seg"  # the fast preconditioner
+    assert fh._command(r"C:\tools\fasthenry.exe", str(tmp_path))[1:] == ["loop.inp", "-p", "seg"]
     script = (tmp_path / "run_fasthenry2.ps1").read_text()
     assert "FastHenry2.Document" in script and "IsRunning()" in script  # a method, not a property
-    assert "SetLogCallback" in script and "Stop()" in script
+    assert "SetLogCallback" in script and "Stop()" in script and "$Options" in script
