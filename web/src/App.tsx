@@ -3,6 +3,7 @@ import { api, engine } from './api'
 import { BoardView, layerColor, type Hit, type OverlayPath } from './BoardView'
 import { colorize, decodeResult, ramp, type DecodedLayer, type Palette, type ScaleMode } from './heatmap'
 import { fmtJ } from './format'
+import { SideResizer } from './SideResizer'
 import { addPad, loopFromText, loopToText, type LoopNodes } from './loop'
 import { CrossSection } from './CrossSection'
 import { Results, SwitchingSummary } from './Results'
@@ -560,6 +561,7 @@ export default function App() {
           />
         )}
       </aside>
+      <SideResizer />
 
       <main className={'main' + (shown?.geometry && showXsec ? ' with-xsec' : '') + (sidePin ? ' split' : '')}>
         <canvas ref={canvasRef} className={mode === 'pick' ? 'pick' : ''} />

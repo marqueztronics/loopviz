@@ -1,6 +1,6 @@
 // Sidebar panel: pinned variants vs the current result, and the side-by-side board pane.
 
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type CSSProperties } from 'react'
 import { api } from './api'
 import { BoardView } from './BoardView'
 import { METRICS, type Headline, type Pin } from './compare'
@@ -55,7 +55,7 @@ export function ComparePanel(p: PanelProps) {
       )}
       {cols.length > 0 && p.pins.length > 0 && (
         <div className="cmp-wrap">
-          <table className="segs cmp">
+          <table className="segs cmp" style={{ '--cols': cols.length } as CSSProperties}>
             <thead>
               <tr>
                 <th />

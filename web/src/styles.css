@@ -31,12 +31,29 @@ body,
   height: 100%;
 }
 .side {
-  width: 320px;
+  width: var(--side-w, 320px); /* set by the drag handle next to it (SideResizer) */
   flex: none;
   overflow-y: auto;
   background: var(--panel);
   border-right: 1px solid var(--line);
   padding: 10px 12px;
+}
+.side-resize {
+  flex: none;
+  position: relative;
+  z-index: 5;
+  width: 6px;
+  margin-left: -3px; /* over the panel's border */
+  margin-right: -3px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.side-resize:hover,
+.side-resize:focus-visible,
+.side-resize.drag {
+  background: var(--accent);
+  opacity: 0.5;
+  outline: none;
 }
 .side header {
   display: flex;
@@ -359,6 +376,7 @@ details summary {
 /* variant comparison */
 .cmp-wrap {
   overflow-x: auto;
+  container-type: inline-size; /* names grow with the panel: see .cmp-name */
 }
 /* a long name is shortened with "…"; the unpin button next to it always stays visible */
 .cmp-head {
@@ -367,7 +385,8 @@ details summary {
   gap: 4px;
 }
 .cmp-name {
-  max-width: 110px;
+  /* the panel's width shared by the columns (--cols), less the metric names and the ×/now tag */
+  max-width: max(110px, calc((100cqw - 130px) / var(--cols, 2) - 34px));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
