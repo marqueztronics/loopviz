@@ -4,12 +4,22 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import webbrowser
 from pathlib import Path
 
 import typer
 
 app = typer.Typer(add_completion=False, help="PCB current-loop visualizer (estimates, not a field solver).")
+
+
+@app.callback()
+def _utf8_output() -> None:
+    """Output redirected to a file or pipe gets the system code page on Windows (cp1252), which
+    cannot encode characters loopviz prints (−, Ω, µ, →): write UTF-8 there instead."""
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure") and not stream.isatty() and stream.encoding.lower() not in ("utf-8", "utf8"):
+            stream.reconfigure(encoding="utf-8")
 
 
 @app.command()
