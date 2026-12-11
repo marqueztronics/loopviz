@@ -19,7 +19,7 @@ interface PanelProps {
 export function ComparePanel(p: PanelProps) {
   const cols = [
     ...p.pins.map((x) => ({ key: `pin${x.id}`, label: x.label, h: x.headline, pin: x })),
-    ...(p.current ? [{ key: 'current', label: `${p.current.label} (now)`, h: p.current.headline, pin: null }] : []),
+    ...(p.current ? [{ key: 'current', label: p.current.label, h: p.current.headline, pin: null }] : []),
   ]
   const base = cols[0]?.h
   const kinds = new Set(cols.map((c) => c.h.kind))
@@ -60,13 +60,27 @@ export function ComparePanel(p: PanelProps) {
               <tr>
                 <th />
                 {cols.map((c) => (
-                  <th key={c.key} title={c.label}>
-                    {c.label}
-                    {c.pin && (
-                      <a className="x" title="remove" onClick={() => p.onRemove(c.pin!.id)}>
-                        ×
-                      </a>
-                    )}
+                  <th key={c.key}>
+                    <span className="cmp-head">
+                      <span className="cmp-name" title={c.label}>
+                        {c.label}
+                      </span>
+                      {c.pin ? (
+                        <button
+                          type="button"
+                          className="x"
+                          title={`unpin ${c.label}`}
+                          aria-label={`unpin ${c.label}`}
+                          onClick={() => p.onRemove(c.pin!.id)}
+                        >
+                          ×
+                        </button>
+                      ) : (
+                        <span className="tag cmp-now" title="the result on screen now; pin it to keep it">
+                          now
+                        </span>
+                      )}
+                    </span>
                   </th>
                 ))}
               </tr>

@@ -360,7 +360,13 @@ details summary {
 .cmp-wrap {
   overflow-x: auto;
 }
-.cmp th {
+/* a long name is shortened with "…"; the unpin button next to it always stays visible */
+.cmp-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.cmp-name {
   max-width: 110px;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -370,9 +376,21 @@ details summary {
   vertical-align: top;
 }
 .cmp .x {
-  margin-left: 4px;
-  color: var(--muted, #8a96a3);
-  cursor: pointer;
+  flex: none;
+  padding: 0 5px;
+  font-size: 14px;
+  line-height: 16px;
+  color: var(--muted);
+}
+.cmp-now {
+  flex: none;
+  font-size: 10px;
+  color: var(--accent);
+}
+.cmp .x:hover,
+.cmp .x:focus-visible {
+  color: var(--err);
+  border-color: var(--err);
 }
 .better {
   color: #6fdc8c;
