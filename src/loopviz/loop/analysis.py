@@ -51,8 +51,10 @@ ASSUMPTIONS = [
 ]
 
 
-def analyze(res: LoopSolution, board: Board) -> LoopAnalysis:
-    path = loop_path(res, board)
+def analyze(res: LoopSolution, board: Board, cuts: bool = False) -> LoopAnalysis:
+    """``cuts``: path from exact equipotential cuts (for a current that is not the potential's
+    own, see ``loop_path``)."""
+    path = loop_path(res, board, cuts)
     xyz = path.xyz()
     w = np.array([p.w for p in path.points])
     t = np.array([p.t for p in path.points])

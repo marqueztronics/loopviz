@@ -117,6 +117,30 @@ Measured on the synthetic buck boards (hot loop, 50 MHz):
 The DC estimate is pessimistic, and much more so for the good layout, whose return runs in
 a plane right under the forward path. Both methods rank the layouts the same way.
 
+**HF current view.** FastHenry also writes the current in every filament (`-d grids`, for 1 V on
+each port with the others shorted). loopviz sums each segment's filaments (weighted by their
+share of the foil, `rh=2` spacing) and puts the current back on the network link the segment
+came from. The DC heatmap, arrow and via code then draws it on the HF mesh, for the loop, or for the
+on state (off-state port open), the off state, and the hot loop (port currents I and −I). The
+part in phase with the loop current is shown. A test checks the read-back currents: KCL holds
+at every node and each port's current equals its admittance column.
+
+**HF loop path.** FastHenry gives no node potentials, so the path uses the DC potential on the
+same mesh. Fitting a potential to the HF currents by least squares gives exactly that one: both
+currents obey KCL with the same terminal injections, so the fit solves the same Laplace problem.
+Each equipotential is cut exactly: the links whose ends straddle it. A cut carries the whole loop
+current, and the path point is the centroid of the HF current crossing it, signed, so an eddy that
+crosses back counts negative. On the DC current this gives the same path as the DC method (areas
+within 1 %). Area and path-based L then follow as at DC.
+
+| Board | hot-loop area, top · vertical, DC | same, HF path (1 mm, 50 MHz) |
+|---|---|---|
+| buck_good | 57.5 · 4.8 mm² | 15.7 · 1.7 mm² |
+| buck_bad | 123.0 · 40.3 mm² | 41.7 · 40.1 mm² |
+
+The good layout's return moves under the forward path. The bad one's return has nowhere closer
+to go, so its vertical loop through the board stays.
+
 ## 8. How it is checked
 
 The test suite (`pytest`) includes:

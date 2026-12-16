@@ -29,7 +29,8 @@ Nothing to install, and your board is not uploaded: loopviz's Python code runs i
 * **Variant comparison:** pin results, open another layout, and compare the numbers and the
   boards side by side.
 * **High frequency (optional):** loop impedance at the switching edge frequency with
-  [FastHenry](https://www.fastfieldsolvers.com/), including skin and proximity effect.
+  [FastHenry](https://www.fastfieldsolvers.com/), including skin and proximity effect, and the
+  HF current on the board: heatmap, arrows and the path and area the HF current takes.
 * **Command line** for JSON + PNG reports and comparisons.
 * **Private:** in the [web version](#web-version) the solver runs in your browser; locally it
   runs on your computer. Either way, boards are not uploaded anywhere.
@@ -111,7 +112,10 @@ colour scale, with zoom and pan linked.
 At DC, return current through a plane spreads along the lowest-resistance path. At switching
 frequencies it gathers under the forward path instead, so the real loop is smaller. With
 FastHenry installed, the **High frequency** panel (and `loopviz analyze --hf`) solves the same
-loop, or both states of a switching loop, at a chosen frequency (default 50 MHz).
+loop, or both states of a switching loop, at a chosen frequency (default 50 MHz). It
+reports L and R at that frequency. A **DC current / HF current** switch then shows FastHenry's
+current on the board in place of the DC one, for the hot loop and each state. That includes the
+loop path, the cross-section and the HF path area.
 
 * **Windows:** install the free [FastFieldSolvers](https://www.fastfieldsolvers.com/) bundle.
   loopviz drives its `FastHenry2.exe` through COM Automation via Windows PowerShell, with
@@ -173,8 +177,9 @@ the on/off inductances and their mutual inductance, and writes hot-loop heatmaps
 and an off cross-section. `--loop` also accepts an on/off loop file saved from the UI.
 `compare` prints each report's headline numbers with the change relative to the first.
 
-Add `--hf` (with `--freq`, `--hf-cell`) to also run FastHenry; the report then carries
-`hf_loop_inductance_nh` and `hf_resistance_mohm`, which `compare` lists too.
+Add `--hf` (with `--freq`, `--hf-cell`) to also run FastHenry. The report then carries
+`hf_loop_inductance_nh` and `hf_resistance_mohm`, which `compare` lists too, plus the HF path
+area (`hf_area_top_mm2`, `hf_area_vertical_mm2`).
 
 ## How it works, in short
 
@@ -188,7 +193,7 @@ Add `--hf` (with `--freq`, `--hf-cell`) to also run FastHenry; the report then c
 
 The DC model spreads plane return current wider than it flows at switching frequencies, so
 for plane returns the area and L are **pessimistic**: compare layouts with them, or run
-FastHenry. The details, the tests behind them and the limits are in
+FastHenry and look at the HF current and its path. The details, the tests behind them and the limits are in
 [docs/how-it-works.md](docs/how-it-works.md).
 
 ## Contributing

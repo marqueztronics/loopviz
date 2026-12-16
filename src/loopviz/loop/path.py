@@ -16,6 +16,16 @@ current K·dl and dissipates K·dl·Δv, and Δv is the same for every element o
 the bin centroids (x, y, z) from entry to exit gives the path the current takes on average —
 it dips into an inner plane where the current does, and runs through the vias it uses.
 
+The weight ``p = I·Δv = I²/g`` of a link (its current times the potential step along it) is the
+current crossing the bin's equipotentials there, times the bin's potential step.
+
+``cuts=True`` is for a current that is not the potential's own (the FastHenry current with the DC
+potential, ``loopviz.hf.views``): at each level the links whose two ends straddle the
+equipotential form an exact cut through the copper, which carries the whole loop current (KCL)
+whatever the current's distribution, and the centroid of the current crossing it (signed: an
+eddy crossing back counts negative) is the path point. Thin potential bins would be noisy there,
+as such a current does not follow the potential gradient.
+
 The spread of the current across the path around each centroid gives an effective conductor
 width ``w = √(12·variance)`` (exact for a uniformly loaded strip), used by the inductance estimate.
 
@@ -76,7 +86,10 @@ class _Links:
     t: np.ndarray  # thickness of the copper carrying the link (barrels: plating)
     net: np.ndarray  # index into network.nets
     v: np.ndarray  # mean potential
-    p: np.ndarray  # dissipated power, W
+    p: np.ndarray  # I·Δv: current crossing the equipotentials × potential step (the power, for DC)
+    va: np.ndarray  # potential at each end (a, b) and current a -> b, for exact cuts
+    vb: np.ndarray
+    cur: np.ndarray
 
 
 def _links(res: LoopSolution) -> _Links:
@@ -114,13 +127,12 @@ def _links(res: LoopSolution) -> _Links:
     c = {k: np.concatenate(v) if v else np.empty(0) for k, v in cols.items()}
     ids = c["id"]
     cur = sol.link_current[ids]
-    gl = net.g[ids]
-    with np.errstate(divide="ignore", invalid="ignore"):
-        p = np.where(gl > 0, cur**2 / gl, 0.0)
-    vm = (sol.v[net.a[ids]] + sol.v[net.b[ids]]) / 2
+    va, vb = sol.v[net.a[ids]], sol.v[net.b[ids]]
+    p = cur * (va - vb)  # = I²/g for the DC current itself
+    vm = (va + vb) / 2
     ok = np.isfinite(vm) & np.isfinite(p)
     return _Links(c["x"][ok], c["y"][ok], c["z"][ok], c["layer"][ok], c["l2"][ok], c["t"][ok],
-                  c["net"][ok], vm[ok], p[ok])
+                  c["net"][ok], vm[ok], p[ok], va[ok], vb[ok], cur[ok])
 
 
 def _pad_z(board: Board, pad: Pad) -> float:
@@ -172,7 +184,39 @@ def _widths(seq: list[PathPoint], covs: list[np.ndarray]) -> None:
         p.w = float(np.sqrt(12 * max(np.trace(c) - along, 0.0)))
 
 
-def loop_path(res: LoopSolution, board: Board) -> LoopPath:
+def _band_levels(lk: _Links, sel: np.ndarray, va: float, vb: float):
+    """(links, weights) per potential bin: every link in the bin, weighted by I·Δv."""
+    u = (va - lk.v[sel]) / (va - vb)
+    keep = (u >= -0.02) & (u <= 1.02)
+    u = np.clip(u[keep], 0, 1 - 1e-12)
+    idx = np.flatnonzero(sel)[keep]
+    b = (u * LEVELS).astype(np.int64)
+    P = np.bincount(b, lk.p[idx], LEVELS)
+    floor = 1e-4 * P.max() if P.max() > 0 else np.inf
+    for k in range(LEVELS):
+        if P[k] > floor:
+            m = idx[b == k]
+            yield m, lk.p[m] / P[k]
+
+
+def _cut_levels(lk: _Links, sel: np.ndarray, va: float, vb: float):
+    """(links, weights) per equipotential: the links straddling it, weighted by the current
+    crossing it (signed, downhill positive); the weights sum to 1 (the whole loop current)."""
+    idx = np.flatnonzero(sel)
+    a, b, c = lk.va[idx], lk.vb[idx], lk.cur[idx]
+    for k in range(LEVELS):
+        vc = va - (k + 0.5) / LEVELS * (va - vb)
+        x = (a - vc) * (b - vc) < 0
+        if not x.any():
+            continue
+        f = np.where(a[x] > b[x], c[x], -c[x])  # current crossing towards lower potential
+        tot = f.sum()
+        if not abs(tot) > 1e-9 * np.abs(f).sum():
+            continue
+        yield idx[x], f / tot
+
+
+def loop_path(res: LoopSolution, board: Board, cuts: bool = False) -> LoopPath:
     net = res.network
     lk = _links(res)
     nl = len(net.layers)
@@ -198,26 +242,17 @@ def loop_path(res: LoopSolution, board: Board) -> LoopPath:
         if not va - vb > 0:
             continue
         sel = lk.net == net.nets.index(s.net)
-        u = (va - lk.v[sel]) / (va - vb)
-        keep = (u >= -0.02) & (u <= 1.02)
-        u = np.clip(u[keep], 0, 1 - 1e-12)
-        idx = np.flatnonzero(sel)[keep]
-        b = (u * LEVELS).astype(np.int64)
-        P = np.bincount(b, lk.p[idx], LEVELS)
-        floor = 1e-4 * P.max() if P.max() > 0 else np.inf
         start = len(pts)
         covs: list[np.ndarray] = []
-        for k in range(LEVELS):
-            if P[k] <= floor:
-                continue
-            m = idx[b == k]
-            w = lk.p[m] / P[k]
+        for m, w in (_cut_levels(lk, sel, va, vb) if cuts else _band_levels(lk, sel, va, vb)):
             x, y, z = float(w @ lk.x[m]), float(w @ lk.y[m]), float(w @ lk.z[m])
             d = np.c_[lk.x[m] - x, lk.y[m] - y, lk.z[m] - z]
             covs.append((d * w[:, None]).T @ d)
-            # layer shares from in-layer (face) current only: barrels carry current between layers
+            # layer shares from in-layer (face) current only: barrels carry current between layers.
+            # (Weights can be negative for a current that is not the potential's own, e.g. HF eddies
+            # crossing a cut backwards; shares count only forward crossings.)
             face = lk.layer[m] == lk.l2[m]
-            wf = np.where(face, w, 0.0)
+            wf = np.where(face, np.maximum(w, 0.0), 0.0)
             shares = np.bincount(lk.layer[m], wf, nl) / wf.sum() if wf.sum() > 0 else np.zeros(nl)
             pts.append(PathPoint(x, y, z, 0.0, float(w @ lk.t[m]), s.index, [float(v) for v in shares]))
         seq = pts[start - 1:] + [nodes[j]]

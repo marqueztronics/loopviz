@@ -20,19 +20,22 @@ const pct = (x: number) => `${(x * 100).toFixed(1)} %`
 export function Results(p: Props) {
   const r = p.result
   const g = r.geometry
+  const hf = r.mode === 'hf'
+  // HF views: the headline L is FastHenry's for this excitation, not the path's geometric estimate
+  const lShown = g ? (hf && r.l_hf_nh !== undefined ? r.l_hf_nh + g.l_pkg_nh : g.l_total_nh) : 0
   const lSeg = new Map(g?.segments.map((s) => [s.index, s]) ?? [])
   return (
     <section className="results">
       {g && (
         <>
           <h2>
-            Loop <span className="tag">estimate</span>
+            {hf ? 'HF loop' : 'Loop'} <span className="tag">{hf ? 'FastHenry · estimate' : 'estimate'}</span>
           </h2>
           <div className="headline">
             <div>
-              <div className="big">{g.l_total_nh.toFixed(1)} nH</div>
+              <div className="big">{lShown.toFixed(1)} nH</div>
               <div className="muted small">
-                loop inductance
+                {hf ? 'loop inductance (FastHenry)' : 'loop inductance'}
                 {g.l_pkg_nh > 0 ? ` (incl. ${g.l_pkg_nh.toFixed(1)} nH packages)` : ''}
               </div>
             </div>
@@ -65,13 +68,15 @@ export function Results(p: Props) {
             </label>
           </div>
           <div className="muted small">
-            Path = where the DC current flows on average. DC return current spreads wider than at switching frequencies,
-            so L and area are pessimistic for plane returns — use them to compare layouts.
+            {hf
+              ? 'Path = where the HF current (FastHenry) flows on average: area and path of the current at f.'
+              : 'Path = where the DC current flows on average. DC return current spreads wider than at switching ' +
+                'frequencies, so L and area are pessimistic for plane returns — use them to compare layouts.'}
           </div>
         </>
       )}
       <h2>
-        DC result <span className="tag">estimate</span>
+        {hf ? 'HF current' : 'DC result'} <span className="tag">{hf ? 'FastHenry · estimate' : 'estimate'}</span>
       </h2>
       <div className="row">
         <label className="small">
@@ -92,13 +97,15 @@ export function Results(p: Props) {
           <table className="kv">
             <tbody>
               <tr>
-                <td>Copper loop resistance</td>
+                <td>{hf ? 'Loop resistance at f' : 'Copper loop resistance'}</td>
                 <td>
                   <b>{r.total_copper_r_mohm.toFixed(3)} mΩ</b>
                 </td>
               </tr>
               <tr>
-                <td>Copper loss at {r.current_a} A</td>
+                <td>
+                  Copper loss at {r.current_a} A{hf ? ' rms' : ''}
+                </td>
                 <td>{r.copper_loss_mw.toFixed(3)} mW</td>
               </tr>
             </tbody>
@@ -109,7 +116,7 @@ export function Results(p: Props) {
               <tr>
                 <th>#</th>
                 <th>segment</th>
-                <th>DC</th>
+                <th>{hf ? 'HF' : 'DC'}</th>
                 {g && <th title="partial-inductance share of the loop inductance">L</th>}
               </tr>
             </thead>

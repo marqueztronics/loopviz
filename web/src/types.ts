@@ -164,7 +164,19 @@ export interface HFResultJ {
   executable: string
   warnings: string[]
   assumptions: { name: string; text: string }[]
+  views?: HFViewsJ | null // HF current field and path per excitation (absent: FastHenry wrote no currents)
 }
+
+/** FastHenry's current distribution, drawn like a DC result: 'loop', or 'on' / 'off' / 'hot'. */
+export interface HFViewsJ {
+  views: Partial<Record<'loop' | ViewKey, SolveResult>>
+  warnings: string[]
+  area_hot_top_mm2?: number
+  area_hot_vertical_mm2?: number
+}
+
+/** Which current the board view shows: the DC solve, or FastHenry's at its frequency. */
+export type FieldKind = 'dc' | 'hf'
 
 /** Progress of a FastHenry run: the step FastHenry is in (read from its log). */
 export interface HFProgressJ {
@@ -184,7 +196,8 @@ export interface HFJobJ {
 }
 
 export interface SolveResult {
-  mode: 'dc'
+  mode: 'dc' | 'hf'
+  l_hf_nh?: number // 'hf' views: FastHenry's L for this excitation (copper only)
   loop: { name: string; pads: string }
   geometry: GeometryJ | null
   settings: Record<string, unknown>

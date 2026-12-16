@@ -63,7 +63,7 @@ from scipy.sparse.linalg import spsolve
 from loopviz.assumptions import SolverSettings
 from loopviz.model.board import Board
 from loopviz.model.loop import LoopDefinition, Segment
-from loopviz.solver.dc import LoopError, _pick_source, loop_setup
+from loopviz.solver.dc import LoopError, LoopSetup, _pick_source, loop_setup
 from loopviz.solver.network import EXTERNAL, Network, build_network
 
 MU0 = 4e-7 * math.pi
@@ -144,6 +144,7 @@ class FHSegment:
     w: float  # mm
     h: float  # mm
     sigma: float | None = None  # S/mm; None = default
+    link: int = -1  # the DC network link this segment models (face or via barrel); -1 none
 
 
 @dataclass
@@ -158,6 +159,10 @@ class FHModel:
     cell_mm: float
     warnings: list[str] = field(default_factory=list)
     title: str = "loopviz model"
+    # what the model was built from, for mapping FastHenry's currents back onto the grid
+    network: Network | None = field(default=None, repr=False)
+    setup: LoopSetup | None = field(default=None, repr=False)
+    settings: SolverSettings | None = field(default=None, repr=False)
 
     @property
     def n_filaments(self) -> int:
@@ -261,6 +266,7 @@ def build_model(board: Board, loops: list[LoopDefinition], hs: HFSettings | None
     try:
         model = _model_from_network(board, loops, ls, net, hs, s)
         model.dc_resistance()
+        model.network, model.setup, model.settings = net, ls, s
         return model
     except LoopError:
         if ls.window is None:
@@ -269,6 +275,7 @@ def build_model(board: Board, loops: list[LoopDefinition], hs: HFSettings | None
     ls = loop_setup(board, loops, s2)
     net = build_network(board, ls.nets, ls.all_terms, s2, None)
     model = _model_from_network(board, loops, ls, net, hs, s2)
+    model.network, model.setup, model.settings = net, ls, s2
     model.warnings.insert(0, f"the loop's copper leaves the {hs.window_margin_mm:g} mm HF window; "
                              "modelled the whole board instead")
     return model
@@ -376,7 +383,7 @@ def _model_from_network(board, loops, ls, net: Network, hs: HFSettings, s: Solve
             for r, c in zip(*np.nonzero(ok), strict=True):
                 r2, c2 = (r, c + 1) if axis == 1 else (r + 1, c)
                 segments.append(FHSegment(f"E{len(segments)}", names[r, c], names[r2, c2],
-                                          float(w[r, c]), L.thickness_mm))
+                                          float(w[r, c]), L.thickness_mm, link=int(link[r, c])))
 
     # ---- via / PTH barrels -------------------------------------------------------------------------
     t_p = s.plating_um * 1e-3
@@ -386,13 +393,17 @@ def _model_from_network(board, loops, ls, net: Network, hs: HFSettings, s: Solve
         side = v.drill * math.sqrt(math.pi) / 2  # square with the drill's area
         ring = math.pi * (r**2 - max(r - t_p, 0.0) ** 2)
         prev = None
+        nb = 0  # index into v.barrel_links (the network links barrels between different nodes)
         for k, (layer, sid) in enumerate(v.layer_nodes):
             nm = f"NV{vi}_{k}"  # FastHenry: node names start with N
             nodes[nm] = (v.x, v.y, zs[layer])
             members.setdefault(find(sid), []).append(nm)
-            if prev is not None and find(prev[1]) != find(sid):
-                segments.append(FHSegment(f"E{len(segments)}", prev[0], nm, side, side,
-                                          sigma_mm * ring / side**2))
+            if prev is not None and prev[1] != sid:
+                link = v.barrel_links[nb] if nb < len(v.barrel_links) else -1
+                nb += 1
+                if find(prev[1]) != find(sid):
+                    segments.append(FHSegment(f"E{len(segments)}", prev[0], nm, side, side,
+                                              sigma_mm * ring / side**2, link=link))
             prev = (nm, sid)
 
     if len(segments) > hs.max_segments:
@@ -442,6 +453,9 @@ class RunOutput:
     freq_hz: float
     seconds: float
     log: str
+    # complex current (A, from n1 to n2) in each segment, per port: row k = 1 V on port k, the other
+    # ports shorted (one admittance column). None if FastHenry wrote no current files.
+    seg_currents: np.ndarray | None = None
 
 
 class HFCancelled(LoopError):
@@ -553,7 +567,92 @@ exit 0
 # preconditioner: identical results, and forming the default one grows so fast with the number of
 # filaments that on board-sized models it took most of the run (a 4-layer buck at 1.5 mm with 23k
 # filaments: over 30 min with the default, 155 s with seg; the examples at 1 mm: 20 s -> 9 s).
-FH_OPTIONS = ["-p", "seg"]
+# "-d grids" also writes the current density in every filament (Jreal<k>_<f>.mat, Jimag...), for
+# the HF current view; about 1 s more on the examples.
+FH_OPTIONS = ["-p", "seg", "-d", "grids"]
+
+
+def filament_fractions(n: int, rh: float = 2.0) -> np.ndarray:
+    """Thickness fraction of each of the ``n`` filaments through a segment's height, in FastHenry's
+    order, for ``.default rh=2``: each filament is rh times thicker than its neighbour towards the
+    nearest surface (n = 4: 1, 2, 2, 1 sixths). A test checks this against FastHenry's own output."""
+    k = np.minimum(np.arange(n), n - 1 - np.arange(n))
+    w = rh ** k.astype(float)
+    return w / w.sum()
+
+
+def read_segment_currents(work: str, model: FHModel) -> np.ndarray | None:
+    """Per-port complex segment currents from FastHenry's ``-d grids`` files (see RunOutput).
+
+    Each file line is one filament: its position (m) and its current density (A/m²) as a vector
+    along it. The ``nhinc`` filaments of a segment are consecutive lines, one block; FastHenry may
+    cut a long segment (a via barrel through the core) into several pieces, each its own block,
+    so blocks are matched to segments by position — the block's centre lies on the segment's axis
+    at its n1 end or along it — not by order. A filament's current is J × its cross-section
+    (width × its share of the height); a segment's current is the mean over its pieces of the
+    blocks' sums. Returns None if the files are missing or don't match the model."""
+    from scipy.spatial import cKDTree
+
+    nseg, n = len(model.segments), model.nhinc
+    frac = filament_fractions(n)
+    a = np.array([model.nodes[x.n1][:3] for x in model.segments], float)
+    b = np.array([model.nodes[x.n2][:3] for x in model.segments], float)
+    seglen = np.linalg.norm(b - a, axis=1)
+    u = (b - a) / seglen[:, None]  # unit vector n1 -> n2
+    area = np.array([x.w * x.h for x in model.segments]) * 1e-6  # m²
+    tree = cKDTree((a + b) / 2)
+    r = float(seglen.max()) / 2 + 0.01
+    owner: np.ndarray | None = None
+    out = []
+    for k in range(1, len(model.ports) + 1):
+        parts = []
+        for kind in ("Jreal", "Jimag"):
+            files = sorted(glob.glob(os.path.join(work, f"{kind}{k}_*.mat")))
+            if not files:
+                return None
+            try:
+                d = np.loadtxt(files[-1], ndmin=2)  # the last frequency point
+            except ValueError:
+                return None
+            if d.ndim != 2 or d.shape[1] != 6 or len(d) % n:
+                return None
+            blocks = d.reshape(-1, n, 6)
+            if owner is None:  # the same layout in every file: match blocks to segments once
+                owner = _match_blocks(blocks[:, :, :3].mean(axis=1) * 1e3, a, u, seglen, tree, r)
+                if owner is None:
+                    return None
+            # current of each block: Σ J·u × filament area, signed along n1 -> n2
+            jb = np.einsum("bni,bi->bn", blocks[:, :, 3:], u[owner])
+            ib = (jb * frac[None, :]).sum(axis=1) * area[owner]
+            tot = np.bincount(owner, ib, nseg)
+            pieces = np.bincount(owner, minlength=nseg)
+            parts.append(tot / np.maximum(pieces, 1))
+        out.append(parts[0] + 1j * parts[1])
+    return np.array(out)
+
+
+def _match_blocks(c: np.ndarray, a: np.ndarray, u: np.ndarray, seglen: np.ndarray, tree, r: float,
+                  tol: float = 0.01) -> np.ndarray | None:
+    """Segment index of each filament block centre ``c`` (mm): on the segment's axis, at
+    0 <= t < length from its n1 end. A centre at a node fits every segment starting there (the x
+    and the y face of a cell); blocks come in segment order, so the first fitting segment not
+    before the previous block's is taken. None if a block fits none or a segment gets none."""
+    owner = np.full(len(c), -1)
+    prev = 0
+    for i, cands in enumerate(tree.query_ball_point(c, r)):
+        for sidx in sorted(cands):
+            if sidx < prev:
+                continue
+            dv = c[i] - a[sidx]
+            t = float(dv @ u[sidx])
+            if -tol <= t < seglen[sidx] - tol and np.linalg.norm(dv - t * u[sidx]) < tol:
+                owner[i] = prev = sidx
+                break
+        else:
+            return None
+    if (owner < 0).any() or len(np.unique(owner)) != len(a):
+        return None
+    return owner
 
 
 def _command(exe: str, work: str) -> list[str]:
@@ -639,7 +738,7 @@ def run_model(model: FHModel, exe: str, timeout_s: float = 1800.0, keep_dir: str
             raise LoopError(f"FastHenry produced no Zc.mat (exit code {p.returncode}):{hint}\n{tail}")
         with open(zc, encoding="ascii", errors="replace") as f:
             f_hz, z = parse_zc(f.read())[-1]
-        return RunOutput(z, f_hz, dt, log)
+        return RunOutput(z, f_hz, dt, log, read_segment_currents(work, model))
 
 
 # ---------------------------------------------------------------------------------------------
@@ -665,11 +764,16 @@ class HFResult:
     executable: str
     warnings: list[str]
     assumptions: list[dict]
+    # HF current views (``loopviz.hf.views.views_to_json``): per-excitation heatmaps, arrows and
+    # HF loop paths; None if FastHenry wrote no current files
+    views: dict | None = None
 
-    def to_json(self) -> dict:
-        d = {k: v for k, v in self.__dict__.items() if k != "z"}
+    def to_json(self, views: bool = True) -> dict:
+        d = {k: v for k, v in self.__dict__.items() if k not in ("z", "views")}
         d["z_ohm"] = [[[float(c.real), float(c.imag)] for c in row] for row in self.z]
         d["mode"] = f"fasthenry@{self.freq_hz:g}Hz"
+        if views:
+            d["views"] = self.views
         return d
 
 
@@ -708,6 +812,18 @@ def analyze_hf(board: Board, loops: list[LoopDefinition], hs: HFSettings | None 
     warnings = list(model.warnings)
     if zl.real < 0 or zl.imag < 0:
         warnings.append("FastHenry returned a negative loop R or L: the model is probably too coarse")
+    views = None
+    try:
+        from loopviz.hf.views import hf_views, views_to_json
+
+        hv = hf_views(board, loops, model, run)
+        if hv is not None:
+            views = views_to_json(hv)
+            warnings += hv.warnings
+        else:
+            warnings.append("FastHenry wrote no current files: no HF current view")
+    except LoopError as e:  # the views are extra: never lose the impedance result over them
+        warnings.append(f"no HF current view: {e}")
     return HFResult(
         kind="loop" if len(loops) == 1 else "switching",
         freq_hz=run.freq_hz, z=run.z, ports=[p[2] for p in model.ports],
@@ -720,4 +836,5 @@ def analyze_hf(board: Board, loops: list[LoopDefinition], hs: HFSettings | None 
             f"{model.nhinc} filaments through the foil (skin depth "
             f"{skin_depth_mm(run.freq_hz, (settings or SolverSettings()).sigma_s_per_m) * 1e3:.1f} µm), "
             f"{len(model.segments)} segments"}],
+        views=views,
     )

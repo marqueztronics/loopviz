@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { api, IN_BROWSER } from './api'
-import type { HFProgressJ, HFResultJ } from './types'
+import { fmtMHz } from './format'
+import type { FieldKind, HFProgressJ, HFResultJ } from './types'
 
 interface Props {
   boardId: string
@@ -13,6 +14,9 @@ interface Props {
   settings: Record<string, unknown>
   hf: HFResultJ | null
   setHf: (r: HFResultJ | null) => void
+  field: FieldKind // which current the board shows
+  setField: (f: FieldKind) => void
+  dcArea: [number, number] // DC path area (top view, vertical), mm²: loop, or hot loop
 }
 
 export function HFPanel(p: Props) {
@@ -88,6 +92,14 @@ export function HFPanel(p: Props) {
 
   const r = p.hf
   const total = r ? r.l_nh + p.pkgL : 0
+  const v = r?.views
+  const g = v?.views.loop?.geometry
+  const hfArea: [number, number] | null =
+    v?.area_hot_top_mm2 !== undefined
+      ? [v.area_hot_top_mm2, v.area_hot_vertical_mm2 ?? 0]
+      : g
+        ? [g.area_top_mm2, g.area_vertical_mm2]
+        : null
   const dcTotal = p.dcL + p.pkgL
   if (IN_BROWSER)
     return (
@@ -136,7 +148,7 @@ export function HFPanel(p: Props) {
             <div>
               <div className={'big' + (switching ? ' hot' : '')}>{total.toFixed(1)} nH</div>
               <div className="muted small">
-                {switching ? 'hot-loop' : 'loop'} L at {(r.freq_hz / 1e6).toFixed(3).replace(/\.?0+$/, '')} MHz
+                {switching ? 'hot-loop' : 'loop'} L at {fmtMHz(r.freq_hz)} MHz
                 {p.pkgL > 0 ? ` (incl. ${p.pkgL.toFixed(1)} nH packages)` : ''}
               </div>
             </div>
@@ -157,6 +169,19 @@ export function HFPanel(p: Props) {
                   </span>
                 </td>
               </tr>
+              {hfArea && (
+                <tr>
+                  <td title="area of the path the HF current takes (on − off for the hot loop); top view · vertical">
+                    HF path area
+                  </td>
+                  <td>
+                    {hfArea[0].toFixed(1)} · {hfArea[1].toFixed(1)} mm²{' '}
+                    <span className="muted">
+                      (DC {p.dcArea[0].toFixed(1)} · {p.dcArea[1].toFixed(1)})
+                    </span>
+                  </td>
+                </tr>
+              )}
               {switching && r.m_nh !== null && (
                 <tr>
                   <td>L_on · L_off · M</td>
@@ -174,6 +199,22 @@ export function HFPanel(p: Props) {
               </tr>
             </tbody>
           </table>
+          {r.views ? (
+            <>
+              <div className="row seg-toggle" role="group" aria-label="current shown on the board">
+                <button className={p.field === 'dc' ? 'on' : ''} onClick={() => p.setField('dc')}>
+                  DC current
+                </button>
+                <button className={p.field === 'hf' ? 'on' : ''} onClick={() => p.setField('hf')}>
+                  HF current · {fmtMHz(r.freq_hz)} MHz
+                </button>
+              </div>
+              <div className="muted small">
+                HF current: FastHenry's current at f on its {r.cell_mm} mm mesh, path and all. It returns right under
+                the forward path where DC spreads out.
+              </div>
+            </>
+          ) : null}
           {r.warnings.map((w, i) => (
             <div key={i} className="warn small">
               ⚠ {w}

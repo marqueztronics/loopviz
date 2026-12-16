@@ -124,16 +124,29 @@ def _add_hf(b, loops, settings, freq: float, hf_cell: float, report: dict, jpath
     r = analyze_hf(b, loops, HFSettings(freq_hz=freq, cell_mm=hf_cell), settings, on_progress=step)
     sm = report["summary"]
     pkg = sm.get("package_inductance_nh") or 0.0
-    report["hf"] = r.to_json()
+    report["hf"] = r.to_json(views=False)  # the heatmaps are for the web UI
     sm["hf_freq_hz"] = r.freq_hz
     sm["hf_loop_inductance_nh"] = r.l_nh + pkg
     sm["hf_resistance_mohm"] = r.r_mohm
+    area = None  # area of the HF current's path (loop, or hot loop = on − off)
+    if r.views:
+        v = r.views
+        if "area_hot_top_mm2" in v:
+            area = (v["area_hot_top_mm2"], v["area_hot_vertical_mm2"])
+        elif v["views"].get("loop", {}).get("geometry"):
+            g = v["views"]["loop"]["geometry"]
+            area = (g["area_top_mm2"], g["area_vertical_mm2"])
+    if area:
+        sm["hf_area_top_mm2"], sm["hf_area_vertical_mm2"] = area
     report["warnings"] += [f"HF: {w}" for w in r.warnings]
     jpath.write_text(json.dumps(report, indent=2), encoding="utf-8")
     what = "hot-loop" if r.kind == "switching" else "loop"
     typer.echo(f"  HF {what} inductance {sm['hf_loop_inductance_nh']:8.2f} nH at {r.freq_hz:g} Hz"
                + (f" (incl. {pkg:.2f} nH packages)" if pkg else "")
                + f"   R {r.r_mohm:.3f} mΩ   (DC-path estimate {sm['loop_inductance_nh']:.2f} nH)")
+    if area:
+        typer.echo(f"  HF {what} area (path of the HF current) {area[0]:8.1f} mm² top view, "
+                   f"{area[1]:.1f} mm² vertical")
     typer.echo(f"     {r.n_segments} segments, {r.n_filaments} filaments, {r.seconds:.1f} s")
 
 

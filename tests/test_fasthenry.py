@@ -194,6 +194,69 @@ def test_real_fasthenry_good_vs_bad(boards):
     assert g.r_mohm > g.r_dc_model_mohm  # skin effect raises R
     single = analyze_hf(boards["buck_good"], [LD.parse(BUCK_LOOPS["hot"])], hs)
     assert single.l_nh == pytest.approx(g.l_nh, rel=0.1)  # direct hot loop vs on − off
+    assert set(g.views["views"]) == {"on", "off", "hot"} and set(single.views["views"]) == {"loop"}
+
+
+def test_filament_fractions():
+    assert fh.filament_fractions(1) == pytest.approx([1])
+    assert fh.filament_fractions(4) == pytest.approx(np.array([1, 2, 2, 1]) / 6)
+    assert fh.filament_fractions(5) == pytest.approx(np.array([1, 2, 4, 2, 1]) / 10)
+
+
+@pytest.mark.skipif(not HAVE_FH, reason="FastHenry not installed")
+def test_real_fasthenry_current_views(boards):
+    """FastHenry's filament currents, read back per segment, are a proper current field: KCL holds
+    at every inner node, each port's current equals its admittance column, and the HF loop is
+    the DC loop's direction with a tighter return (smaller area)."""
+    from loopviz.hf.views import hf_views
+    from loopviz.loop.switching import analyze_switching
+
+    b = boards["buck_good"]
+    loops = [LD.parse(BUCK_LOOPS["on"], "on"), LD.parse(BUCK_LOOPS["off"], "off")]
+    m = build_model(b, loops, HFSettings(cell_mm=1.0, nhinc=2))
+    run = fh.run_model(m, find_fasthenry())
+    assert run.seg_currents is not None and run.seg_currents.shape == (2, len(m.segments))
+
+    # KCL on FastHenry's own nodes (.equiv groups merged); net inflow at the ports = -Y columns
+    names = {n: i for i, n in enumerate(m.nodes)}
+    parent = list(range(len(names)))
+
+    def find(i):
+        while parent[i] != i:
+            i = parent[i]
+        return i
+
+    for grp in m.equivs:
+        for x in grp[1:]:
+            parent[find(names[x])] = find(names[grp[0]])
+    root = np.array([find(i) for i in range(len(names))])
+    a = root[[names[x.n1] for x in m.segments]]
+    bb = root[[names[x.n2] for x in m.segments]]
+    y = np.linalg.inv(run.z)
+    port_nodes = {root[names[p]]: (k, 1) for k, (p, _, _) in enumerate(m.ports)}
+    port_nodes |= {root[names[q]]: (k, -1) for k, (_, q, _) in enumerate(m.ports)}
+    for k in range(2):
+        inflow = np.zeros(len(names), complex)
+        np.add.at(inflow, a, -run.seg_currents[k])
+        np.add.at(inflow, bb, run.seg_currents[k])
+        inner = [i for i in set(root.tolist()) if i not in port_nodes]
+        assert np.abs(inflow[inner]).max() < 1e-3 * np.abs(run.seg_currents[k]).max()
+        for node, (port, sign) in port_nodes.items():
+            assert inflow[node] == pytest.approx(-sign * y[port, k], rel=1e-3, abs=1e-6)
+
+    hv = hf_views(b, loops, m, run)
+    sw = analyze_switching(b, *loops)
+    on, off, hot = (hv.views[k] for k in ("on", "off", "hot"))
+    assert hot.solution.link_current == pytest.approx(on.solution.link_current - off.solution.link_current)
+    for k, dc_a in (("on", sw.on_a), ("off", sw.off_a)):
+        v = hv.views[k]
+        assert v.quadrature < 0.2
+        # currents along the loop: every component carries the whole loop current
+        for seg in v.res.segments:
+            if seg.kind == "component":
+                assert sum(x.share for x in seg.branches) == pytest.approx(1.0, abs=0.02), seg.refs
+        assert v.analysis.area_top_mm2 < dc_a.area_top_mm2
+    assert hv.area_hot_top_mm2 < sw.area_hot_top_mm2
 
 
 def test_server_hf_endpoint(synth_dir, fake_fasthenry):
@@ -246,8 +309,8 @@ def test_fasthenry2_is_driven_through_automation(tmp_path):
     assert fh.is_automation_binary(exe) and not fh.is_automation_binary(r"C:\tools\fasthenry.exe")
     cmd = fh._command(exe, str(tmp_path))
     assert cmd[0] == "powershell.exe" and cmd[cmd.index("-StopFile") + 1].endswith("stop")
-    assert cmd[cmd.index("-Options") + 1] == "-p seg"  # the fast preconditioner
-    assert fh._command(r"C:\tools\fasthenry.exe", str(tmp_path))[1:] == ["loop.inp", "-p", "seg"]
+    assert cmd[cmd.index("-Options") + 1] == "-p seg -d grids"  # fast preconditioner, filament currents
+    assert fh._command(r"C:\tools\fasthenry.exe", str(tmp_path))[1:] == ["loop.inp", "-p", "seg", "-d", "grids"]
     script = (tmp_path / "run_fasthenry2.ps1").read_text()
     assert "FastHenry2.Document" in script and "IsRunning()" in script  # a method, not a property
     assert "SetLogCallback" in script and "Stop()" in script and "$Options" in script

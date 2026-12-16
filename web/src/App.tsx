@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, engine } from './api'
 import { BoardView, layerColor, type Hit, type OverlayPath } from './BoardView'
 import { colorize, decodeResult, ramp, type DecodedLayer, type Palette, type ScaleMode } from './heatmap'
-import { fmtJ } from './format'
+import { fmtJ, fmtMHz } from './format'
 import { SideResizer } from './SideResizer'
 import { addPad, loopFromText, loopToText, type LoopNodes } from './loop'
 import { CrossSection } from './CrossSection'
@@ -11,7 +11,7 @@ import { ComparePane, ComparePanel } from './ComparePanel'
 import { headlineOf, type Pin } from './compare'
 import { HFPanel } from './HFPanel'
 import { Home } from './Home'
-import type { BoardJ, HFResultJ, LoopValidation, SolveResult, SwitchingResult, ViewKey } from './types'
+import type { BoardJ, FieldKind, HFResultJ, LoopValidation, SolveResult, SwitchingResult, ViewKey } from './types'
 
 type Mode = 'inspect' | 'pick'
 type LoopKey = 'single' | 'on' | 'off'
@@ -65,9 +65,16 @@ export default function App() {
   const [sw, setSw] = useState<SwitchingResult | null>(null) // on/off/hot result
   const [view, setView] = useState<ViewKey>('hot')
   const [decodedAll, setDecodedAll] = useState<Partial<Record<LoopKey | ViewKey, Map<string, DecodedLayer>>>>({})
+  const [fasthenry, setFasthenry] = useState<string | null | undefined>(undefined)
+  const [hf, setHf] = useState<HFResultJ | null>(null)
+  // DC or FastHenry current on the board; the HF fields are decoded when a run finishes
+  const [field, setField] = useState<FieldKind>('dc')
+  const [decodedHf, setDecodedHf] = useState<Partial<Record<'loop' | ViewKey, Map<string, DecodedLayer>>>>({})
+  const hfKey: 'loop' | ViewKey = sw ? view : 'loop'
+  const hfShown = field === 'hf' ? (hf?.views?.views[hfKey] ?? null) : null
   const shownKey: LoopKey | ViewKey = sw ? view : 'single'
-  const shown: SolveResult | null = sw ? sw[view] : result
-  const decoded = decodedAll[shownKey] ?? null
+  const shown: SolveResult | null = hfShown ?? (sw ? sw[view] : result)
+  const decoded = (hfShown ? decodedHf[hfKey] : decodedAll[shownKey]) ?? null
   const palette: Palette = shownKey === 'on' ? 'blue' : shownKey === 'off' ? 'green' : 'inferno'
   const [solving, setSolving] = useState(false)
   const [solveError, setSolveError] = useState<string | null>(null)
@@ -84,8 +91,6 @@ export default function App() {
   const [sideBySide, setSideBySide] = useState<number | null>(null)
   const [linked, setLinked] = useState(true)
   const sidePin = pins.find((x) => x.id === sideBySide) ?? null
-  const [fasthenry, setFasthenry] = useState<string | null | undefined>(undefined)
-  const [hf, setHf] = useState<HFResultJ | null>(null)
   // browser-only build: start downloading Python and loopviz while the visitor picks a board
   useEffect(() => engine.start(), [])
   useEffect(() => {
@@ -96,6 +101,25 @@ export default function App() {
   }, [])
   // a FastHenry result belongs to the DC result it was run with
   useEffect(() => setHf(null), [result, sw])
+  // a new FastHenry result: decode its current fields and show them
+  useEffect(() => {
+    let stop = false
+    const views = hf?.views?.views
+    if (!views) {
+      setDecodedHf({})
+      setField('dc')
+      return
+    }
+    const keys = Object.keys(views) as ('loop' | ViewKey)[]
+    Promise.all(keys.map((k) => decodeResult(views[k]!))).then((maps) => {
+      if (stop) return
+      setDecodedHf(Object.fromEntries(keys.map((k, i) => [k, maps[i]])))
+      setField('hf')
+    })
+    return () => {
+      stop = true
+    }
+  }, [hf])
 
   // ---- board loading ------------------------------------------------------------------
   // the home page opens a board; boards are not listed or reopened from the server's memory
@@ -156,27 +180,31 @@ export default function App() {
   })
 
   // solved paths to draw: the single loop coloured by depth, or the on/off paths in their colours
+  const hfViews = field === 'hf' ? (hf?.views?.views ?? null) : null
   const paths: OverlayPath[] = useMemo(() => {
     if (sw) {
       const keys: ('on' | 'off')[] = view === 'hot' ? ['on', 'off'] : [view]
       return keys
-        .filter((k) => sw[k].geometry)
-        .map((k) => ({
-          geometry: sw[k].geometry!,
-          components: componentSegments(sw[k]),
+        .map((k) => hfViews?.[k] ?? sw[k])
+        .map((r, i) => ({ r, k: keys[i] }))
+        .filter(({ r }) => r.geometry)
+        .map(({ r, k }) => ({
+          geometry: r.geometry!,
+          components: componentSegments(r),
           color: PATH_COLOR[k],
         }))
     }
-    return result?.geometry
+    const r = hfViews?.loop ?? result
+    return r?.geometry
       ? [
           {
-            geometry: result.geometry,
-            components: componentSegments(result),
+            geometry: r.geometry,
+            components: componentSegments(r),
             color: null,
           },
         ]
       : []
-  }, [sw, view, result])
+  }, [sw, view, result, hfViews])
 
   useEffect(() => {
     if (shown && decoded) {
@@ -542,6 +570,13 @@ export default function App() {
             settings={{ current_a: Number(currentA) || 1 }}
             hf={hf}
             setHf={setHf}
+            field={field}
+            setField={setField}
+            dcArea={
+              sw
+                ? [sw.summary.area_hot_top_mm2, sw.summary.area_hot_vertical_mm2]
+                : [result!.geometry!.area_top_mm2, result!.geometry!.area_vertical_mm2]
+            }
           />
         )}
         {sw && <SwitchingSummary sw={sw} view={view} setView={setView} />}
@@ -587,7 +622,14 @@ export default function App() {
           <button onClick={() => viewRef.current?.fit()}>Fit</button>
         </div>
         {shown && showHeat && (
-          <ColorBar result={shown} mode={scaleMode} layer={active} palette={palette} view={sw ? view : null} />
+          <ColorBar
+            result={shown}
+            mode={scaleMode}
+            layer={active}
+            palette={palette}
+            view={sw ? view : null}
+            source={shown.mode === 'hf' && hf ? `FastHenry ${fmtMHz(hf.freq_hz)} MHz` : 'DC estimate'}
+          />
         )}
         <footer className="status">
           {hover && (
@@ -623,12 +665,14 @@ function ColorBar({
   layer,
   palette,
   view,
+  source,
 }: {
   result: SolveResult
   mode: ScaleMode
   layer: string
   palette: Palette
   view: ViewKey | null
+  source: string
 }) {
   const stops = Array.from({ length: 11 }, (_, i) => {
     const [r, g, b] = ramp(i / 10, palette)
@@ -640,7 +684,7 @@ function ColorBar({
     <div className="colorbar">
       <div className="small">
         {view && <b>{view === 'hot' ? 'hot loop (on − off)' : `${view}-state`} · </b>}
-        |J| on <b>{layer}</b> · {mode} · I = {result.current_a} A · DC estimate
+        |J| on <b>{layer}</b> · {mode} · I = {result.current_a} A · {source}
       </div>
       <div className="bar" style={{ background: `linear-gradient(to right, ${stops})` }} />
       <div className="ticks small">
