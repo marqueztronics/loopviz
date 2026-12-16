@@ -59,3 +59,14 @@ def test_amg_path_matches_direct(boards):
     a = solve_loop(b, lp, SolverSettings(direct_max_unknowns=1000))
     assert "AMG" in a.solution.stats.method and "direct" in d.solution.stats.method
     assert a.total_copper_r_mohm == pytest.approx(d.total_copper_r_mohm, rel=1e-6)
+
+
+def test_shared_components_carry_the_loop_current_in_both_states(boards):
+    """L1 and C3 are in both loops (their pads are shared terminals): each state's branch current
+    through them is the whole loop current, not 0 (the off-loop's terminal is a merged copy)."""
+    sw = analyze_switching(boards["buck_good"], LoopDefinition.parse(BUCK_LOOPS["on"], "on"),
+                           LoopDefinition.parse(BUCK_LOOPS["off"], "off"))
+    for res in (sw.on, sw.off):
+        for seg in res.segments:
+            if seg.kind == "component":
+                assert sum(b.share for b in seg.branches) == pytest.approx(1.0, abs=1e-6), (res.loop.name, seg.refs)

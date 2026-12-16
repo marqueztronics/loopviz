@@ -272,13 +272,10 @@ def solve_loops(
     Each loop is still solved on its own: components of one loop are not links in another."""
     s = settings or SolverSettings()
     ls = loop_setup(board, loops, s)
-    segss, prefixes, terms_per, window = ls.segss, ls.prefixes, ls.terms_per, ls.window
+    window = ls.window
     net = build_network(board, ls.nets, ls.all_terms, s, window)
     try:
-        return [
-            _solve_on_network(board, lp, segs, net, terms, pre, s)
-            for lp, segs, terms, pre in zip(loops, segss, terms_per, prefixes, strict=True)
-        ]
+        return solve_loops_on(board, loops, s, ls, net)
     except _OpenCopper as e:
         if window is None:
             raise LoopError(str(e)) from None
@@ -290,6 +287,32 @@ def solve_loops(
                                  "solved on the whole board instead (coarser grid)")
             r.settings = s2
         return out
+
+
+def copper_outflow(net: Network, cur: np.ndarray) -> np.ndarray:
+    """Current leaving each node into the copper (component links excluded). Nodes joined by
+    ideal merges (a pad shared by two loops' terminals) count as one: each reports the group's
+    total, since the copper may attach to either of them."""
+    out = np.zeros(net.n_nodes)
+    cu = net.kind != EXTERNAL
+    np.add.at(out, net.a[cu], cur[cu])
+    np.add.at(out, net.b[cu], -cur[cu])
+    if (~cu).any():
+        adj = sp.coo_matrix((np.ones(int((~cu).sum())), (net.a[~cu], net.b[~cu])), shape=(net.n_nodes,) * 2)
+        _, lab = connected_components(adj, directed=False)
+        out = np.bincount(lab, out, lab.max() + 1)[lab]
+    return out
+
+
+def solve_loops_on(
+    board: Board, loops: list[LoopDefinition], s: SolverSettings, ls: LoopSetup, net: Network
+) -> list[LoopSolution]:
+    """Solve loops on a network built from ``ls`` already (e.g. the HF model's own network, so the
+    DC and FastHenry currents share every link). Raises LoopError if a loop is open on it."""
+    return [
+        _solve_on_network(board, lp, segs, net, terms, pre, s)
+        for lp, segs, terms, pre in zip(loops, ls.segss, ls.terms_per, ls.prefixes, strict=True)
+    ]
 
 
 def _solve_on_network(
@@ -328,11 +351,7 @@ def _solve_on_network(
     except LoopError:
         raise _OpenCopper(_diagnose_open(board, loop, segs, net, key)) from None
 
-    # current leaving each terminal into the copper (excluding component links)
-    out = np.zeros(net.n_nodes)
-    cu = net.kind != EXTERNAL
-    np.add.at(out, net.a[cu], sol.link_current[cu])
-    np.add.at(out, net.b[cu], -sol.link_current[cu])
+    out = copper_outflow(net, sol.link_current)
 
     def node_potential(i: int) -> float:
         ids = [T[key(i, bi)] for bi in range(len(loop.nodes[i].branches))]
