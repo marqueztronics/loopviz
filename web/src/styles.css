@@ -481,9 +481,12 @@ select.narrow {
   margin-top: 22px;
 }
 .home-github a {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   color: var(--muted);
-  line-height: 0;
+  font-size: 14px;
+  text-decoration: none;
 }
 .home-github a:hover,
 .home-github a:focus-visible {
