@@ -76,7 +76,7 @@ class HFSettings:
     window_margin_mm: float = 5.0  # copper beyond the loop pads' box + this margin is left out
     nhinc: int | None = None  # filaments through the foil thickness; None = from the skin depth
     max_segments: int = 60_000
-    timeout_s: float = 1800.0
+    timeout_s: float = 3600.0  # 1 h: sub-millimetre meshes on real boards can take tens of minutes
     executable: str | None = None  # FastHenry binary; None = search
 
     def to_json(self) -> dict:
@@ -680,7 +680,7 @@ def _stop(p: subprocess.Popen, work: str, automation: bool) -> None:
     p.wait()
 
 
-def run_model(model: FHModel, exe: str, timeout_s: float = 1800.0, keep_dir: str | None = None,
+def run_model(model: FHModel, exe: str, timeout_s: float = 3600.0, keep_dir: str | None = None,
               progress: HFProgress | None = None, cancel: threading.Event | None = None) -> RunOutput:
     """Run FastHenry on the model and read Zc.mat. The log is streamed into ``progress``;
     setting ``cancel`` stops the run and raises HFCancelled."""
@@ -723,7 +723,7 @@ def run_model(model: FHModel, exe: str, timeout_s: float = 1800.0, keep_dir: str
                     raise HFCancelled("FastHenry run cancelled")
                 if time.perf_counter() - t0 > timeout_s:
                     _stop(p, work, automation)
-                    raise LoopError(f"FastHenry did not finish within {timeout_s:g} s")
+                    raise LoopError(f"FastHenry did not finish within {timeout_s / 60:g} min: use a coarser HF mesh")
         finally:
             reader.join(5)
             if p.stdout is not None:
