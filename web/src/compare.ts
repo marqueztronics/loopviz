@@ -16,14 +16,25 @@ export interface Headline {
   hf_freq_mhz?: number
 }
 
+/** One drawable view of a pinned result: its field, paths and colour map. */
+export interface PinView {
+  result: SolveResult
+  paths: OverlayPath[]
+  palette: Palette
+}
+
+/** Key of a view: field and loop view, e.g. "dc:hot", "hf:on", "dc:loop". */
+export const viewKey = (field: 'dc' | 'hf', view: string) => `${field}:${view}`
+
 export interface Pin {
   id: number
   label: string
   boardId: string
   headline: Headline
-  result: SolveResult // the view that was shown when pinned (hot loop for switching)
-  paths: OverlayPath[]
-  palette: Palette
+  // every view of the result (DC, and HF if FastHenry was run; hot/on/off for switching),
+  // so the pinned pane can show the same view as the main one
+  views: Record<string, PinView>
+  shownKey: string // the view shown when pinned (fallback)
 }
 
 export function headlineOf(

@@ -8,7 +8,7 @@ import { addPad, loopFromText, loopToText, type LoopNodes } from './loop'
 import { CrossSection } from './CrossSection'
 import { Results, SwitchingSummary } from './Results'
 import { ComparePane, ComparePanel } from './ComparePanel'
-import { headlineOf, type Pin } from './compare'
+import { headlineOf, viewKey, type Pin, type PinView } from './compare'
 import { HFPanel } from './HFPanel'
 import { Home } from './Home'
 import type { BoardJ, FieldKind, HFResultJ, LoopValidation, SolveResult, SwitchingResult, ViewKey } from './types'
@@ -20,6 +20,26 @@ const PATH_COLOR = { on: '#4fc3ff', off: '#9dff6a' }
 
 const componentSegments = (r: SolveResult) =>
   new Set(r.segments.filter((s) => s.kind === 'component').map((s) => s.index))
+
+const paletteOf = (k: string): Palette => (k === 'on' ? 'blue' : k === 'off' ? 'green' : 'inferno')
+
+/** Loop paths drawn with a field: the single loop's, or the on/off paths (both for the hot loop). */
+function pathsFor(
+  sw: SwitchingResult | null,
+  result: SolveResult | null,
+  view: string,
+  hfViews: Partial<Record<string, SolveResult>> | null,
+): OverlayPath[] {
+  if (sw) {
+    const keys: ('on' | 'off')[] = view === 'hot' ? ['on', 'off'] : [view as 'on' | 'off']
+    return keys
+      .map((k) => ({ r: hfViews?.[k] ?? sw[k], k }))
+      .filter(({ r }) => r.geometry)
+      .map(({ r, k }) => ({ geometry: r.geometry!, components: componentSegments(r), color: PATH_COLOR[k] }))
+  }
+  const r = hfViews?.loop ?? result
+  return r?.geometry ? [{ geometry: r.geometry, components: componentSegments(r), color: null }] : []
+}
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -75,7 +95,7 @@ export default function App() {
   const shownKey: LoopKey | ViewKey = sw ? view : 'single'
   const shown: SolveResult | null = hfShown ?? (sw ? sw[view] : result)
   const decoded = (hfShown ? decodedHf[hfKey] : decodedAll[shownKey]) ?? null
-  const palette: Palette = shownKey === 'on' ? 'blue' : shownKey === 'off' ? 'green' : 'inferno'
+  const palette: Palette = paletteOf(shownKey)
   const [solving, setSolving] = useState(false)
   const [solveError, setSolveError] = useState<string | null>(null)
   const [scaleMode, setScaleMode] = useState<ScaleMode>('log')
@@ -181,30 +201,10 @@ export default function App() {
 
   // solved paths to draw: the single loop coloured by depth, or the on/off paths in their colours
   const hfViews = field === 'hf' ? (hf?.views?.views ?? null) : null
-  const paths: OverlayPath[] = useMemo(() => {
-    if (sw) {
-      const keys: ('on' | 'off')[] = view === 'hot' ? ['on', 'off'] : [view]
-      return keys
-        .map((k) => hfViews?.[k] ?? sw[k])
-        .map((r, i) => ({ r, k: keys[i] }))
-        .filter(({ r }) => r.geometry)
-        .map(({ r, k }) => ({
-          geometry: r.geometry!,
-          components: componentSegments(r),
-          color: PATH_COLOR[k],
-        }))
-    }
-    const r = hfViews?.loop ?? result
-    return r?.geometry
-      ? [
-          {
-            geometry: r.geometry,
-            components: componentSegments(r),
-            color: null,
-          },
-        ]
-      : []
-  }, [sw, view, result, hfViews])
+  const paths: OverlayPath[] = useMemo(
+    () => pathsFor(sw, result, sw ? view : 'loop', hfViews),
+    [sw, view, result, hfViews],
+  )
 
   useEffect(() => {
     if (shown && decoded) {
@@ -306,7 +306,18 @@ export default function App() {
     const taken = new Set(pins.map((x) => x.label))
     let label = variantLabel()
     for (let k = 2; taken.has(label); k++) label = `${variantLabel()} #${k}`
-    setPins([...pins, { id, label, boardId: board.id, headline, result: shown, paths, palette }])
+    // every view, DC and (if run) HF, so the pinned pane can follow the main view
+    const views: Record<string, PinView> = {}
+    const hv = hf?.views?.views ?? null
+    for (const f of hv ? (['dc', 'hf'] as const) : (['dc'] as const)) {
+      const src = f === 'hf' ? hv : null
+      for (const k of sw ? (['hot', 'on', 'off'] as const) : (['loop'] as const)) {
+        const r = src ? src[k] : sw ? sw[k as ViewKey] : result
+        if (r) views[viewKey(f, k)] = { result: r, paths: pathsFor(sw, result, k, src), palette: paletteOf(k) }
+      }
+    }
+    const shownView = viewKey(hfShown ? 'hf' : 'dc', sw ? view : 'loop')
+    setPins([...pins, { id, label, boardId: board.id, headline, views, shownKey: shownView }])
   }
 
   const hoverJ = hover && viewRef.current ? viewRef.current.heatAt(hover.mm[0], hover.mm[1]) : null
@@ -603,6 +614,7 @@ export default function App() {
         {sidePin && (
           <ComparePane
             pin={sidePin}
+            want={viewKey(hfShown ? 'hf' : 'dc', sw ? view : 'loop')}
             visible={visible}
             active={active}
             showHeat={showHeat}

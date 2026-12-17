@@ -3,7 +3,9 @@
 import { useEffect, useRef, type CSSProperties } from 'react'
 import { api } from './api'
 import { BoardView } from './BoardView'
-import { METRICS, type Headline, type Pin } from './compare'
+import { METRICS, viewKey, type Headline, type Pin } from './compare'
+
+const VIEW_NAME: Record<string, string> = { hot: 'hot loop', on: 'on-state', off: 'off-state', loop: 'loop' }
 import { colorize, decodeResult, type ScaleMode } from './heatmap'
 import type { SolveResult } from './types'
 
@@ -124,6 +126,7 @@ export function ComparePanel(p: PanelProps) {
 
 interface PaneProps {
   pin: Pin
+  want: string // the main view's view key ("dc:on", "hf:hot", ...): shown if the pin has it
   visible: Set<string>
   active: string
   showHeat: boolean
@@ -145,23 +148,29 @@ export function ComparePane(p: PaneProps) {
     if (ref.current && !viewRef.current) viewRef.current = new BoardView(ref.current)
   }, [])
 
+  // the same view as the main one if the pin has it; else the same loop view at DC; else as pinned
+  const [wantField, wantView] = p.want.split(':')
+  const key = [p.want, viewKey('dc', wantView)].find((k) => k in p.pin.views) ?? p.pin.shownKey
+  const shown = p.pin.views[key]
+  const [shownField, shownView] = key.split(':')
+
   useEffect(() => {
     let cancelled = false
     ;(async () => {
-      const [board, layers] = await Promise.all([api.getBoard(p.pin.boardId), decodeResult(p.pin.result)])
+      const [board, layers] = await Promise.all([api.getBoard(p.pin.boardId), decodeResult(shown.result)])
       if (cancelled || !viewRef.current) return
-      colorize(layers, p.pin.result, p.scaleMode, p.pin.palette, p.scale ?? undefined)
+      colorize(layers, shown.result, p.scaleMode, shown.palette, p.scale ?? undefined)
       const v = viewRef.current
       v.setBoard(board)
-      v.heat = { result: p.pin.result, layers }
-      v.paths = p.pin.paths
+      v.heat = { result: shown.result, layers }
+      v.paths = shown.paths
       if (p.linked && p.main) v.setViewState(p.main.viewState())
       v.requestRender()
     })()
     return () => {
       cancelled = true
     }
-  }, [p.pin, p.scaleMode, p.scale])
+  }, [p.pin, shown, p.scaleMode, p.scale]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const v = viewRef.current
@@ -192,6 +201,15 @@ export function ComparePane(p: PaneProps) {
     <div className="compare-pane">
       <div className="compare-label small">
         pinned: <b>{p.pin.label}</b>
+        <span className={key === p.want ? 'muted' : 'warn'}>
+          · {VIEW_NAME[shownView] ?? shownView} · {shownField === 'hf' ? 'HF' : 'DC'}
+          {key !== p.want &&
+            (shownView !== wantView
+              ? ` (this pin has no ${VIEW_NAME[wantView] ?? wantView} view)`
+              : wantField === 'hf'
+                ? ' (no FastHenry result in this pin)'
+                : '')}
+        </span>
         {p.scale && <span className="muted">· colours on the main view&apos;s scale</span>}
         <label title="zoom and pan both views together">
           <input type="checkbox" checked={p.linked} onChange={(e) => p.setLinked(e.target.checked)} /> link views
